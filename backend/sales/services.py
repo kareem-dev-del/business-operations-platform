@@ -27,8 +27,8 @@ def _get_locked_balances(product_ids):
 
 
 @transaction.atomic
-def confirm_sales_order(*, order_id, user=None):
-    order = SalesOrder.objects.select_for_update().get(pk=order_id)
+def confirm_sales_order(*, organization, order_id, user=None):
+    order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
 
     if order.status != SalesOrder.Status.DRAFT:
         raise ValidationError({"status": "Only draft orders can be confirmed."})
@@ -76,6 +76,7 @@ def confirm_sales_order(*, order_id, user=None):
     order.status = SalesOrder.Status.CONFIRMED
     order.save(update_fields=["status", "updated_at"])
     record_event(
+        organization=organization,
         action="sales_order.confirmed",
         entity_type="sales_order",
         entity_id=order.pk,
@@ -87,13 +88,14 @@ def confirm_sales_order(*, order_id, user=None):
 
 
 @transaction.atomic
-def cancel_sales_order(*, order_id, user=None):
-    order = SalesOrder.objects.select_for_update().get(pk=order_id)
+def cancel_sales_order(*, organization, order_id, user=None):
+    order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
 
     if order.status == SalesOrder.Status.DRAFT:
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status", "updated_at"])
         record_event(
+            organization=organization,
             action="sales_order.cancelled",
             entity_type="sales_order",
             entity_id=order.pk,
@@ -139,6 +141,7 @@ def cancel_sales_order(*, order_id, user=None):
     order.status = SalesOrder.Status.CANCELLED
     order.save(update_fields=["status", "updated_at"])
     record_event(
+        organization=organization,
         action="sales_order.cancelled",
         entity_type="sales_order",
         entity_id=order.pk,
@@ -150,8 +153,8 @@ def cancel_sales_order(*, order_id, user=None):
 
 
 @transaction.atomic
-def fulfill_sales_order(*, order_id, user=None):
-    order = SalesOrder.objects.select_for_update().get(pk=order_id)
+def fulfill_sales_order(*, organization, order_id, user=None):
+    order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
     if order.status != SalesOrder.Status.CONFIRMED:
         raise ValidationError({"status": "Only confirmed orders can be fulfilled."})
 
@@ -191,6 +194,7 @@ def fulfill_sales_order(*, order_id, user=None):
         balance.quantity_reserved -= reservation.quantity
         balance.save(update_fields=["quantity_on_hand", "quantity_reserved", "updated_at"])
         StockMovement.objects.create(
+            organization=organization,
             product=item.product,
             movement_type=StockMovement.MovementType.DELIVERY,
             quantity_change=-reservation.quantity,
@@ -204,6 +208,7 @@ def fulfill_sales_order(*, order_id, user=None):
     order.status = SalesOrder.Status.FULFILLED
     order.save(update_fields=["status", "updated_at"])
     record_event(
+        organization=organization,
         action="sales_order.fulfilled",
         entity_type="sales_order",
         entity_id=order.pk,

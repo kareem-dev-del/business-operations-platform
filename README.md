@@ -23,3 +23,7 @@
 GitHub Actions runs the backend pipeline on every push and pull request. It starts a disposable PostgreSQL 16 service, installs the pinned dependencies, runs Django's system check, checks that model changes have migrations, and runs the test suite against PostgreSQL.
 
 The local command `python manage.py test --settings=config.test_settings` uses an in-memory SQLite database for quick feedback. CI uses PostgreSQL so transaction and database behavior are checked against the same database family used by the application.
+
+## Company registration and tenant selection
+
+`POST /api/v1/organizations/register/` creates a company and its first owner. Authenticated API requests automatically use the user's only active company membership. If the user belongs to multiple companies, send the selected membership's ID in the `X-Organization-ID` header. The server verifies membership before reading or changing tenant data.

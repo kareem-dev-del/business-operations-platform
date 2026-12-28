@@ -7,7 +7,7 @@ from .models import StockBalance, StockMovement
 class StockReceiptSerializer(serializers.Serializer):
     product_id = serializers.PrimaryKeyRelatedField(
         source="product",
-        queryset=Product.objects.filter(is_active=True),
+        queryset=Product.objects.none(),
     )
     quantity = serializers.IntegerField(min_value=1)
     reason = serializers.CharField(max_length=255)
@@ -16,6 +16,16 @@ class StockReceiptSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
     )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        organization = getattr(request, "organization", None)
+        if organization:
+            self.fields["product_id"].queryset = Product.objects.filter(
+                organization=organization,
+                is_active=True,
+            )
 
 
 class StockReceiptResponseSerializer(serializers.Serializer):

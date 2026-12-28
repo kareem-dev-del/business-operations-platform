@@ -15,14 +15,18 @@ ALLOWED_STATUS_TRANSITIONS = {
 
 
 @transaction.atomic
-def change_ticket_status(*, ticket_id, new_status, user=None):
-    ticket = Ticket.objects.select_for_update().get(pk=ticket_id)
+def change_ticket_status(*, organization, ticket_id, new_status, user=None):
+    ticket = Ticket.objects.select_for_update().get(
+        pk=ticket_id,
+        organization=organization,
+    )
     old_status = ticket.status
     if new_status not in ALLOWED_STATUS_TRANSITIONS[ticket.status]:
         raise ValidationError({"status": f"Cannot move a ticket from {ticket.status} to {new_status}."})
     ticket.status = new_status
     ticket.save(update_fields=["status", "updated_at"])
     record_event(
+        organization=organization,
         action="ticket.status_changed",
         entity_type="ticket",
         entity_id=ticket.pk,
@@ -34,12 +38,16 @@ def change_ticket_status(*, ticket_id, new_status, user=None):
 
 
 @transaction.atomic
-def add_ticket_comment(*, ticket_id, body, author):
-    ticket = Ticket.objects.select_for_update().get(pk=ticket_id)
+def add_ticket_comment(*, organization, ticket_id, body, author):
+    ticket = Ticket.objects.select_for_update().get(
+        pk=ticket_id,
+        organization=organization,
+    )
     if ticket.status == Ticket.Status.CLOSED:
         raise ValidationError({"ticket": "A closed ticket cannot receive comments."})
     comment = TicketComment.objects.create(ticket=ticket, body=body, author=author)
     record_event(
+        organization=organization,
         action="ticket.comment_added",
         entity_type="ticket",
         entity_id=ticket.pk,

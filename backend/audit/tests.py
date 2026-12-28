@@ -4,13 +4,15 @@ from rest_framework.test import APITestCase
 
 from audit.models import AuditEvent
 from audit.services import record_event
+from organizations.models import Organization
 
-from testing_helpers import make_user
+from testing_helpers import get_test_organization, make_user, make_user_in_organization
 
 
 class AuditEventModelTests(TestCase):
     def test_event_is_append_only(self):
         event = record_event(
+            organization=get_test_organization(),
             action="example.created",
             entity_type="example",
             entity_id=7,
@@ -29,6 +31,7 @@ class AuditEventApiTests(APITestCase):
         self.manager = make_user("audit_manager_test", "manager")
         self.sales_user = make_user("audit_sales_test", "sales")
         record_event(
+            organization=self.sales_user.organization_memberships.get().organization,
             action="sales_order.created",
             entity_type="sales_order",
             entity_id=42,
@@ -48,6 +51,23 @@ class AuditEventApiTests(APITestCase):
         self.client.force_authenticate(self.sales_user)
         response = self.client.get("/api/v1/audit/events/")
         self.assertEqual(response.status_code, 403)
+
+    def test_manager_sees_only_audit_events_from_the_selected_company(self):
+        other_organization = Organization.objects.create(
+            name="Isolated Audit Company",
+            slug="isolated-audit-company",
+        )
+        other_manager = make_user_in_organization(
+            "isolated_audit_manager",
+            "manager",
+            other_organization,
+        )
+        self.client.force_authenticate(other_manager)
+
+        response = self.client.get("/api/v1/audit/events/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 0)
 from rest_framework.test import APITestCase
 
 from audit.models import AuditEvent

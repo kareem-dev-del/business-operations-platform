@@ -6,8 +6,16 @@ from audit.models import AuditEvent
 from inventory.models import StockBalance, StockReservation
 from sales.models import SalesOrder
 from sales.services import cancel_sales_order, confirm_sales_order, fulfill_sales_order
+from organizations.models import Organization
 
-from testing_helpers import make_customer, make_order, make_product, make_stock, make_user
+from testing_helpers import (
+    make_customer,
+    make_order,
+    make_product,
+    make_stock,
+    make_user,
+    make_user_in_organization,
+)
 
 
 class SalesOrderWorkflowTests(TestCase):
@@ -19,7 +27,7 @@ class SalesOrderWorkflowTests(TestCase):
 
     def test_confirm_reserves_stock_and_cancel_releases_it(self):
         order = make_order(customer=self.customer, product=self.product, quantity=3)
-        confirm_sales_order(order_id=order.pk, user=self.user)
+        confirm_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
         self.balance.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.CONFIRMED)
@@ -27,7 +35,7 @@ class SalesOrderWorkflowTests(TestCase):
         self.assertEqual(self.balance.quantity_available, 5)
         self.assertTrue(StockReservation.objects.filter(order_item__order=order, status="active").exists())
 
-        cancel_sales_order(order_id=order.pk, user=self.user)
+        cancel_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
         self.balance.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.CANCELLED)
@@ -37,8 +45,8 @@ class SalesOrderWorkflowTests(TestCase):
 
     def test_fulfillment_decrements_physical_stock_and_writes_audit(self):
         order = make_order(customer=self.customer, product=self.product, quantity=2)
-        confirm_sales_order(order_id=order.pk, user=self.user)
-        fulfill_sales_order(order_id=order.pk, user=self.user)
+        confirm_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
+        fulfill_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
         self.balance.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.FULFILLED)
@@ -49,7 +57,7 @@ class SalesOrderWorkflowTests(TestCase):
     def test_confirmation_rejects_insufficient_stock_without_partial_changes(self):
         order = make_order(customer=self.customer, product=self.product, quantity=9)
         with self.assertRaises(ValidationError):
-            confirm_sales_order(order_id=order.pk, user=self.user)
+            confirm_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
         self.balance.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(order.status, SalesOrder.Status.DRAFT)
@@ -72,6 +80,36 @@ class SalesOrderApiTests(APITestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["status"], SalesOrder.Status.DRAFT)
         self.assertTrue(AuditEvent.objects.filter(action="sales_order.created", actor=user).exists())
+
+    def test_company_cannot_read_or_confirm_another_companies_order(self):
+        customer = make_customer(phone="01044447777")
+        product = make_product(sku="TENANT-ORDER-1")
+        order = make_order(customer=customer, product=product)
+        other_organization = Organization.objects.create(
+            name="Isolated Sales Company",
+            slug="isolated-sales-company",
+        )
+        other_user = make_user_in_organization(
+            "isolated_sales_user",
+            "sales",
+            other_organization,
+        )
+        self.client.force_authenticate(other_user)
+
+        listing = self.client.get("/api/v1/sales/orders/")
+        detail = self.client.get(f"/api/v1/sales/orders/{order.pk}/")
+        confirm = self.client.post(f"/api/v1/sales/orders/{order.pk}/confirm/")
+        cross_company_create = self.client.post(
+            "/api/v1/sales/orders/",
+            {"customer_id": customer.pk, "items": [{"product_id": product.pk, "quantity": 1}]},
+            format="json",
+        )
+
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.data["count"], 0)
+        self.assertEqual(detail.status_code, 404)
+        self.assertEqual(confirm.status_code, 404)
+        self.assertEqual(cross_company_create.status_code, 400)
 from rest_framework.test import APITestCase
 
 from inventory.models import StockBalance

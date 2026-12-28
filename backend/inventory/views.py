@@ -4,6 +4,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from organizations.scoping import OrganizationQuerysetMixin
 
 from crm.models import Product
 
@@ -29,11 +30,12 @@ class StockReceiptView(APIView):
         description="Receive stock for an active product and record the movement.",
     )
     def post(self, request):
-        serializer = StockReceiptSerializer(data=request.data)
+        serializer = StockReceiptSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
         balance, movement = receive_stock(
+            organization=request.organization,
             product_id=data["product"].pk,
             quantity=data["quantity"],
             reason=data["reason"],
@@ -53,7 +55,7 @@ class StockReceiptView(APIView):
         )
 
 
-class StockBalanceDetailView(generics.RetrieveAPIView):
+class StockBalanceDetailView(OrganizationQuerysetMixin, generics.RetrieveAPIView):
     queryset = StockBalance.objects.select_related("product")
     serializer_class = StockBalanceSerializer
     permission_classes = [HasRoleAccess]
@@ -72,7 +74,14 @@ class StockMovementListView(generics.ListAPIView):
 
     def get_queryset(self):
         product_id = self.kwargs["product_id"]
-        get_object_or_404(Product, pk=product_id)
-        return StockMovement.objects.filter(product_id=product_id).select_related(
+        get_object_or_404(
+            Product,
+            pk=product_id,
+            organization=self.request.organization,
+        )
+        return StockMovement.objects.filter(
+            organization=self.request.organization,
+            product_id=product_id,
+        ).select_related(
             "product", "created_by"
         )

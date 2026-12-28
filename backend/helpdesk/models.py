@@ -3,9 +3,15 @@ from django.db import models
 
 from crm.models import Customer
 from sales.models import SalesOrder
+from organizations.models import Organization
 
 
 class Ticket(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="tickets",
+    )
     class Status(models.TextChoices):
         OPEN = "open", "Open"
         IN_PROGRESS = "in_progress", "In progress"

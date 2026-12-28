@@ -2,9 +2,15 @@ from django.conf import settings
 from django.db import models
 
 from crm.models import Product
+from organizations.models import Organization
 
 
 class StockBalance(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="stock_balances",
+    )
     product = models.OneToOneField(
         Product,
         on_delete=models.PROTECT,
@@ -31,6 +37,11 @@ class StockBalance(models.Model):
 
 
 class StockMovement(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="stock_movements",
+    )
     class MovementType(models.TextChoices):
         RECEIPT = "receipt", "Receipt"
         DELIVERY = "delivery", "Delivery"

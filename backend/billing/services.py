@@ -12,9 +12,12 @@ from .models import Invoice, InvoiceItem, Payment
 
 
 @transaction.atomic
-def issue_invoice(*, order_id, user):
+def issue_invoice(*, organization, order_id, user):
     """Create one immutable invoice snapshot for a fulfilled sales order."""
-    order = SalesOrder.objects.select_for_update().get(pk=order_id)
+    order = SalesOrder.objects.select_for_update().get(
+        pk=order_id,
+        organization=organization,
+    )
     if order.status != SalesOrder.Status.FULFILLED:
         raise ValidationError({"order": "Only fulfilled orders can be invoiced."})
     if Invoice.objects.filter(order=order).exists():
@@ -34,6 +37,7 @@ def issue_invoice(*, order_id, user):
         start=Decimal("0.00"),
     )
     invoice = Invoice.objects.create(
+        organization=organization,
         order=order,
         invoice_number=f"INV-{order.pk:06d}",
         total_amount=total_amount,
@@ -53,6 +57,7 @@ def issue_invoice(*, order_id, user):
         ]
     )
     record_event(
+        organization=organization,
         action="invoice.issued",
         entity_type="invoice",
         entity_id=invoice.pk,
@@ -64,9 +69,12 @@ def issue_invoice(*, order_id, user):
 
 
 @transaction.atomic
-def record_payment(*, invoice_id, amount, method, reference="", user):
+def record_payment(*, organization, invoice_id, amount, method, reference="", user):
     """Record a payment while preventing concurrent overpayment."""
-    invoice = Invoice.objects.select_for_update().get(pk=invoice_id)
+    invoice = Invoice.objects.select_for_update().get(
+        pk=invoice_id,
+        organization=organization,
+    )
     if invoice.status == Invoice.Status.VOID:
         raise ValidationError({"invoice": "A void invoice cannot receive payments."})
     if amount <= 0:
@@ -94,6 +102,7 @@ def record_payment(*, invoice_id, amount, method, reference="", user):
     )
     invoice.save(update_fields=["status"])
     record_event(
+        organization=organization,
         action="payment.recorded",
         entity_type="invoice",
         entity_id=invoice.pk,

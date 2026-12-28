@@ -20,7 +20,11 @@ class OverviewReportView(APIView):
 
     @extend_schema(responses=OverviewReportSerializer)
     def get(self, request):
-        return Response(OverviewReportSerializer(get_overview_report()).data)
+        return Response(
+            OverviewReportSerializer(
+                get_overview_report(organization=request.organization)
+            ).data
+        )
 
 
 class LowStockReportView(APIView):
@@ -34,6 +38,9 @@ class LowStockReportView(APIView):
         query = LowStockQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         threshold = query.validated_data["threshold"]
-        products = get_low_stock_report(threshold=threshold)
+        products = get_low_stock_report(
+            organization=request.organization,
+            threshold=threshold,
+        )
         data = {"threshold": threshold, "count": len(products), "products": products}
         return Response(LowStockReportSerializer(data).data)

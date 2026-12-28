@@ -1,0 +1,55 @@
+@baseUrl = http://127.0.0.1:8000
+@productId = 1
+@customerId = 1
+# Replace this with the id returned by Create draft sales order.
+@orderId = 1
+@username = kareem
+@password = 2005
+
+### List products
+GET {{baseUrl}}/api/v1/products/
+Authorization: Basic {{username}} {{password}}
+
+### Read current stock balance
+GET {{baseUrl}}/api/v1/inventory/balances/{{productId}}/
+Authorization: Basic {{username}} {{password}}
+
+### Read stock movement history
+GET {{baseUrl}}/api/v1/inventory/products/{{productId}}/movements/
+Authorization: Basic {{username}} {{password}}
+
+### Create draft sales order
+POST {{baseUrl}}/api/v1/sales/orders/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "customer_id": {{customerId}},
+  "items": [
+    {
+      "product_id": {{productId}},
+      "quantity": 2
+    }
+  ]
+}
+
+### Confirm sales order and reserve stock
+# First update @orderId above to the id returned by Create draft sales order.
+POST {{baseUrl}}/api/v1/sales/orders/{{orderId}}/confirm/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{}
+
+### Receive stock - run only when intentionally adding stock
+# This request changes the database every time it is sent.
+POST {{baseUrl}}/api/v1/inventory/receipts/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "product_id": {{productId}},
+  "quantity": 10,
+  "reason": "Initial stock receipt",
+  "reference": "RECEIPT-HTTP-001"
+}

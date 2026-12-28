@@ -4,7 +4,7 @@
 
 ## الفكرة
 
-نظام لشركة مصرية صغيرة تبيع أجهزة إلكترونية. يتابع العميل المحتمل، عرض السعر، طلب البيع، المخزون، الفاتورة، والدفع في مسار واحد واضح.
+منصة SaaS متعددة الشركات لـCRM وERP مبسط. كل شركة تدير مستخدميها وبياناتها المعزولة، وتتابع العميل المحتمل، عرض السعر، طلب البيع، المخزون، الفاتورة، والدفع في مسار واحد واضح. متجر الإلكترونيات هو بيانات العرض التجريبية، لا حد المنتج النهائي.
 
 ## من أين نبدأ؟
 
@@ -17,3 +17,9 @@
 ## المبدأ
 
 نثبت المتطلبات والقرارات في الوثائق أولًا. بعد مراجعتها والاتفاق عليها، نبدأ المرحلة الأولى في مستودع مستقل عن SmartDrop.
+
+## Continuous Integration
+
+GitHub Actions runs the backend pipeline on every push and pull request. It starts a disposable PostgreSQL 16 service, installs the pinned dependencies, runs Django's system check, checks that model changes have migrations, and runs the test suite against PostgreSQL.
+
+The local command `python manage.py test --settings=config.test_settings` uses an in-memory SQLite database for quick feedback. CI uses PostgreSQL so transaction and database behavior are checked against the same database family used by the application.

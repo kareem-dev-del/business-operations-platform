@@ -20,3 +20,6 @@ staticfiles/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Keep the safe template tracked; real environment files stay ignored
+!backend/.env.example

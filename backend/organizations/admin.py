@@ -1,0 +1,23 @@
+from django.contrib import admin
+
+from .models import Membership, Organization
+
+
+class MembershipInline(admin.TabularInline):
+    model = Membership
+    extra = 0
+
+
+@admin.register(Organization)
+class OrganizationAdmin(admin.ModelAdmin):
+    list_display = ("name", "slug", "status", "created_at")
+    list_filter = ("status",)
+    search_fields = ("name", "slug")
+    inlines = (MembershipInline,)
+
+
+@admin.register(Membership)
+class MembershipAdmin(admin.ModelAdmin):
+    list_display = ("organization", "user", "role", "is_active", "joined_at")
+    list_filter = ("role", "is_active", "organization")
+    search_fields = ("organization__name", "user__username", "user__email")

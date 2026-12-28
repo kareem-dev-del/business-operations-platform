@@ -48,6 +48,7 @@ INSTALLED_APPS = [
      "reports",
      "access_control",
      "audit",
+     "organizations",
      "rest_framework",
      "drf_spectacular",
 ]

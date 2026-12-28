@@ -6,6 +6,7 @@ from rest_framework import generics, permissions, serializers, status
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from organizations.scoping import OrganizationQuerysetMixin
 
 from sales.models import SalesOrder
 
@@ -14,7 +15,7 @@ from .serializers import InvoiceReadSerializer, PaymentCreateSerializer, Payment
 from .services import issue_invoice, record_payment
 
 
-class InvoiceListView(generics.ListAPIView):
+class InvoiceListView(OrganizationQuerysetMixin, generics.ListAPIView):
     queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments")
     serializer_class = InvoiceReadSerializer
     permission_classes = [HasRoleAccess]
@@ -25,7 +26,7 @@ class InvoiceListView(generics.ListAPIView):
     ordering_fields = ["issued_at", "total_amount"]
 
 
-class InvoiceDetailView(generics.RetrieveAPIView):
+class InvoiceDetailView(OrganizationQuerysetMixin, generics.RetrieveAPIView):
     queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments")
     serializer_class = InvoiceReadSerializer
     permission_classes = [HasRoleAccess]
@@ -43,13 +44,19 @@ class InvoiceIssueView(APIView):
     @extend_schema(request=None, responses={status.HTTP_201_CREATED: InvoiceReadSerializer})
     def post(self, request, order_id):
         try:
-            invoice = issue_invoice(order_id=order_id, user=request.user)
+            invoice = issue_invoice(
+                organization=request.organization,
+                order_id=order_id,
+                user=request.user,
+            )
         except DjangoValidationError as exc:
             detail = getattr(exc, "message_dict", {"detail": exc.messages})
             raise serializers.ValidationError(detail) from exc
         except SalesOrder.DoesNotExist as exc:
             raise NotFound("Sales order not found.") from exc
-        invoice = Invoice.objects.select_related("order").prefetch_related("items", "payments").get(pk=invoice.pk)
+        invoice = Invoice.objects.select_related("order").prefetch_related(
+            "items", "payments"
+        ).get(pk=invoice.pk, organization=request.organization)
         return Response(InvoiceReadSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
 
@@ -65,6 +72,7 @@ class InvoicePaymentCreateView(APIView):
         input_serializer.is_valid(raise_exception=True)
         try:
             payment = record_payment(
+                organization=request.organization,
                 invoice_id=invoice_id,
                 user=request.user,
                 **input_serializer.validated_data,

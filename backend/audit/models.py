@@ -2,8 +2,15 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from organizations.models import Organization
+
 
 class AuditEvent(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="audit_events",
+    )
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

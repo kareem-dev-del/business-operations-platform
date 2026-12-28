@@ -6,6 +6,7 @@ from rest_framework import generics, permissions, serializers, status
 from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from organizations.scoping import OrganizationQuerysetMixin
 
 from .models import Ticket
 from .serializers import (
@@ -30,7 +31,9 @@ class TicketListCreateView(generics.ListCreateAPIView):
     def get_queryset(self):
         queryset = Ticket.objects.select_related(
             "customer", "sales_order", "created_by", "assigned_to"
-        ).prefetch_related("comments__author")
+        ).prefetch_related("comments__author").filter(
+            organization=self.request.organization
+        )
         status_value = self.request.query_params.get("status")
         if status_value in Ticket.Status.values:
             queryset = queryset.filter(status=status_value)
@@ -50,7 +53,7 @@ class TicketListCreateView(generics.ListCreateAPIView):
         return Response(TicketReadSerializer(ticket).data, status=status.HTTP_201_CREATED)
 
 
-class TicketDetailView(generics.RetrieveAPIView):
+class TicketDetailView(OrganizationQuerysetMixin, generics.RetrieveAPIView):
     queryset = Ticket.objects.select_related(
         "customer", "sales_order", "created_by", "assigned_to"
     ).prefetch_related("comments__author")
@@ -72,7 +75,12 @@ class TicketStatusUpdateView(APIView):
         serializer = TicketStatusUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            ticket = change_ticket_status(ticket_id=pk, new_status=serializer.validated_data["status"], user=request.user)
+            ticket = change_ticket_status(
+                organization=request.organization,
+                ticket_id=pk,
+                new_status=serializer.validated_data["status"],
+                user=request.user,
+            )
         except DjangoValidationError as exc:
             detail = getattr(exc, "message_dict", {"detail": exc.messages})
             raise serializers.ValidationError(detail) from exc
@@ -80,7 +88,9 @@ class TicketStatusUpdateView(APIView):
             raise NotFound("Ticket not found.") from exc
         ticket = Ticket.objects.select_related(
             "customer", "sales_order", "created_by", "assigned_to"
-        ).prefetch_related("comments__author").get(pk=ticket.pk)
+        ).prefetch_related("comments__author").get(
+            pk=ticket.pk, organization=request.organization
+        )
         return Response(TicketReadSerializer(ticket).data)
 
 
@@ -94,9 +104,14 @@ class TicketCommentCreateView(APIView):
     def post(self, request, pk):
         serializer = TicketCommentCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        get_object_or_404(Ticket, pk=pk)
+        get_object_or_404(Ticket, pk=pk, organization=request.organization)
         try:
-            comment = add_ticket_comment(ticket_id=pk, body=serializer.validated_data["body"], author=request.user)
+            comment = add_ticket_comment(
+                organization=request.organization,
+                ticket_id=pk,
+                body=serializer.validated_data["body"],
+                author=request.user,
+            )
         except DjangoValidationError as exc:
             detail = getattr(exc, "message_dict", {"detail": exc.messages})
             raise serializers.ValidationError(detail) from exc

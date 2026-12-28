@@ -2,9 +2,15 @@ from django.conf import settings
 from django.db import models
 
 from sales.models import SalesOrder, SalesOrderItem
+from organizations.models import Organization
 
 
 class Invoice(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="invoices",
+    )
     class Status(models.TextChoices):
         ISSUED = "issued", "Issued"
         PARTIALLY_PAID = "partially_paid", "Partially paid"

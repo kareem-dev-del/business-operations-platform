@@ -1,9 +1,15 @@
 from django.db import models
 
 from crm.models import Customer, Product
+from organizations.models import Organization
 
 
 class SalesOrder(models.Model):
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="sales_orders",
+    )
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
         CONFIRMED = "confirmed", "Confirmed"

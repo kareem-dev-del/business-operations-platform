@@ -32,3 +32,14 @@ class ProductSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate_sku(self, value):
+        organization = getattr(self.context.get("request"), "organization", None)
+        if organization is None:
+            return value
+        products = Product.objects.filter(organization=organization, sku=value)
+        if self.instance:
+            products = products.exclude(pk=self.instance.pk)
+        if products.exists():
+            raise serializers.ValidationError("A product with this SKU already exists in this company.")
+        return value

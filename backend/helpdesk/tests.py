@@ -2,9 +2,10 @@ from rest_framework.test import APITestCase
 
 from audit.models import AuditEvent
 from helpdesk.models import Ticket
+from organizations.models import Organization
 from sales.models import SalesOrder
 
-from testing_helpers import make_customer, make_order, make_product, make_user
+from testing_helpers import make_customer, make_order, make_product, make_user, make_user_in_organization
 
 
 class HelpdeskWorkflowApiTests(APITestCase):
@@ -65,6 +66,7 @@ class HelpdeskWorkflowApiTests(APITestCase):
 
     def test_closed_ticket_rejects_new_comments(self):
         ticket = Ticket.objects.create(
+            organization=self.customer.organization,
             customer=self.customer,
             sales_order=self.order,
             subject="Closed ticket",
@@ -82,6 +84,7 @@ class HelpdeskWorkflowApiTests(APITestCase):
 
     def test_non_support_cannot_change_ticket_status(self):
         ticket = Ticket.objects.create(
+            organization=self.customer.organization,
             customer=self.customer,
             subject="Access check",
             description="Role permission test.",
@@ -97,3 +100,45 @@ class HelpdeskWorkflowApiTests(APITestCase):
         self.assertEqual(response.status_code, 403)
         ticket.refresh_from_db()
         self.assertEqual(ticket.status, Ticket.Status.OPEN)
+
+    def test_company_cannot_read_or_comment_on_another_companies_ticket(self):
+        ticket = Ticket.objects.create(
+            organization=self.customer.organization,
+            customer=self.customer,
+            subject="Company A ticket",
+            description="Private support case.",
+            created_by=self.support_user,
+        )
+        other_organization = Organization.objects.create(
+            name="Isolated Support Company",
+            slug="isolated-support-company",
+        )
+        other_user = make_user_in_organization(
+            "isolated_support_user",
+            "support",
+            other_organization,
+        )
+        self.client.force_authenticate(other_user)
+
+        listing = self.client.get("/api/v1/helpdesk/tickets/")
+        detail = self.client.get(f"/api/v1/helpdesk/tickets/{ticket.pk}/")
+        comment = self.client.post(
+            f"/api/v1/helpdesk/tickets/{ticket.pk}/comments/",
+            {"body": "Cross-company comment"},
+            format="json",
+        )
+        foreign_customer = self.client.post(
+            "/api/v1/helpdesk/tickets/",
+            {
+                "customer_id": self.customer.pk,
+                "subject": "Cross-company create",
+                "description": "Should not be accepted.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.data["count"], 0)
+        self.assertEqual(detail.status_code, 404)
+        self.assertEqual(comment.status_code, 404)
+        self.assertEqual(foreign_customer.status_code, 400)

@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
 from django.test import TestCase
+from rest_framework.test import APITestCase
 
 from .models import Membership, Organization
 
@@ -60,3 +61,49 @@ class OrganizationMembershipTests(TestCase):
 
         self.assertNotEqual(first.organization_id, second.organization_id)
         self.assertEqual(self.user.organization_memberships.count(), 2)
+
+
+class OrganizationRegistrationApiTests(APITestCase):
+    def setUp(self):
+        self.registration_data = {
+            "company_name": "Summit Office Goods",
+            "username": "summit_owner",
+            "email": "owner@summit.example.test",
+            "password": "Rivers!Juniper58-Beacon",
+            "password_confirm": "Rivers!Juniper58-Beacon",
+        }
+
+    def test_registration_creates_company_user_and_owner_membership_atomically(self):
+        response = self.client.post(
+            "/api/v1/organizations/register/",
+            self.registration_data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["company_name"], "Summit Office Goods")
+        self.assertEqual(response.data["role"], Membership.Role.OWNER)
+        user = get_user_model().objects.get(username="summit_owner")
+        membership = user.organization_memberships.get()
+        self.assertTrue(user.check_password(self.registration_data["password"]))
+        self.assertEqual(membership.role, Membership.Role.OWNER)
+        self.assertEqual(membership.organization_id, response.data["organization_id"])
+        self.assertNotIn("password", response.data)
+
+        self.client.force_authenticate(user)
+        own_company_data = self.client.get("/api/v1/customers/")
+        self.assertEqual(own_company_data.status_code, 200)
+        self.assertEqual(own_company_data.data["count"], 0)
+
+    def test_password_mismatch_does_not_create_an_account_or_company(self):
+        data = {**self.registration_data, "password_confirm": "different"}
+
+        response = self.client.post(
+            "/api/v1/organizations/register/",
+            data,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(get_user_model().objects.filter(username="summit_owner").exists())
+        self.assertFalse(Organization.objects.filter(name="Summit Office Goods").exists())

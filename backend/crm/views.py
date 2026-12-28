@@ -3,12 +3,13 @@ from rest_framework import generics, permissions
 
 from access_control.permissions import HasRoleAccess, Role
 from audit.services import record_event
+from organizations.scoping import OrganizationQuerysetMixin
 
 from .models import Customer, Product
 from .serializers import CustomerSerializer, ProductSerializer
 
 
-class CustomerListCreateView(generics.ListCreateAPIView):
+class CustomerListCreateView(OrganizationQuerysetMixin, generics.ListCreateAPIView):
     queryset = Customer.objects.all().order_by("full_name")
     serializer_class = CustomerSerializer
     permission_classes = [HasRoleAccess]
@@ -21,17 +22,18 @@ class CustomerListCreateView(generics.ListCreateAPIView):
 
     @transaction.atomic
     def perform_create(self, serializer):
-        customer = serializer.save()
+        customer = serializer.save(organization=self.request.organization)
         record_event(
             action="customer.created",
             entity_type="customer",
             entity_id=customer.pk,
             summary=f"Customer {customer.pk} was created.",
             actor=self.request.user,
+            organization=self.request.organization,
         )
 
 
-class CustomerDetailView(generics.RetrieveUpdateAPIView):
+class CustomerDetailView(OrganizationQuerysetMixin, generics.RetrieveUpdateAPIView):
     queryset = Customer.objects.all()
     serializer_class = CustomerSerializer
     permission_classes = [HasRoleAccess]
@@ -50,10 +52,11 @@ class CustomerDetailView(generics.RetrieveUpdateAPIView):
             entity_id=customer.pk,
             summary=f"Customer {customer.pk} was updated.",
             actor=self.request.user,
+            organization=self.request.organization,
         )
 
 
-class ProductListCreateView(generics.ListCreateAPIView):
+class ProductListCreateView(OrganizationQuerysetMixin, generics.ListCreateAPIView):
     queryset = Product.objects.all().order_by("name")
     serializer_class = ProductSerializer
     permission_classes = [HasRoleAccess]
@@ -66,18 +69,19 @@ class ProductListCreateView(generics.ListCreateAPIView):
 
     @transaction.atomic
     def perform_create(self, serializer):
-        product = serializer.save()
+        product = serializer.save(organization=self.request.organization)
         record_event(
             action="product.created",
             entity_type="product",
             entity_id=product.pk,
             summary=f"Product {product.sku} was created.",
             actor=self.request.user,
+            organization=self.request.organization,
             metadata={"sku": product.sku},
         )
 
 
-class ProductDetailView(generics.RetrieveUpdateAPIView):
+class ProductDetailView(OrganizationQuerysetMixin, generics.RetrieveUpdateAPIView):
     queryset = Product.objects.all()
     serializer_class = ProductSerializer
     permission_classes = [HasRoleAccess]
@@ -96,5 +100,6 @@ class ProductDetailView(generics.RetrieveUpdateAPIView):
             entity_id=product.pk,
             summary=f"Product {product.sku} was updated.",
             actor=self.request.user,
+            organization=self.request.organization,
             metadata={"sku": product.sku},
         )

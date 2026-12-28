@@ -7,22 +7,22 @@ from inventory.models import StockBalance
 from sales.models import SalesOrder
 
 
-def get_overview_report():
+def get_overview_report(*, organization):
     order_counts = {status: 0 for status, _label in SalesOrder.Status.choices}
-    for row in SalesOrder.objects.values("status").annotate(total=Count("pk")):
+    for row in SalesOrder.objects.filter(organization=organization).values("status").annotate(total=Count("pk")):
         order_counts[row["status"]] = row["total"]
 
     ticket_counts = {status: 0 for status, _label in Ticket.Status.choices}
-    for row in Ticket.objects.values("status").annotate(total=Count("pk")):
+    for row in Ticket.objects.filter(organization=organization).values("status").annotate(total=Count("pk")):
         ticket_counts[row["status"]] = row["total"]
 
-    valid_invoices = Invoice.objects.exclude(status=Invoice.Status.VOID)
+    valid_invoices = Invoice.objects.filter(organization=organization).exclude(status=Invoice.Status.VOID)
     invoiced_total = valid_invoices.aggregate(total=Sum("total_amount"))["total"] or 0
     payments_received = Payment.objects.filter(invoice__in=valid_invoices).aggregate(
         total=Sum("amount")
     )["total"] or 0
 
-    stock = StockBalance.objects.aggregate(
+    stock = StockBalance.objects.filter(organization=organization).aggregate(
         on_hand=Sum("quantity_on_hand"),
         reserved=Sum("quantity_reserved"),
     )
@@ -30,8 +30,8 @@ def get_overview_report():
     reserved = stock["reserved"] or 0
 
     return {
-        "customers_count": Customer.objects.count(),
-        "active_products_count": Product.objects.filter(is_active=True).count(),
+        "customers_count": Customer.objects.filter(organization=organization).count(),
+        "active_products_count": Product.objects.filter(organization=organization, is_active=True).count(),
         "sales_orders_by_status": order_counts,
         "invoices_count": valid_invoices.count(),
         "invoiced_total": invoiced_total,
@@ -44,9 +44,9 @@ def get_overview_report():
     }
 
 
-def get_low_stock_report(*, threshold):
+def get_low_stock_report(*, organization, threshold):
     available_expression = F("quantity_on_hand") - F("quantity_reserved")
-    rows = StockBalance.objects.annotate(available=available_expression)
+    rows = StockBalance.objects.filter(organization=organization).annotate(available=available_expression)
     rows = rows.filter(available__lte=threshold).select_related("product")
     rows = rows.order_by("available", "product__sku").values(
         "product_id",

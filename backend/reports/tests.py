@@ -6,9 +6,17 @@ from billing.models import Invoice, Payment
 from crm.models import Product
 from helpdesk.models import Ticket
 from inventory.models import StockBalance
+from organizations.models import Organization
 from sales.models import SalesOrder
 
-from testing_helpers import make_customer, make_order, make_product, make_stock, make_user
+from testing_helpers import (
+    make_customer,
+    make_order,
+    make_product,
+    make_stock,
+    make_user,
+    make_user_in_organization,
+)
 
 
 class ReportsApiTests(APITestCase):
@@ -22,6 +30,7 @@ class ReportsApiTests(APITestCase):
         make_stock(high_product, on_hand=20, reserved=3)
         order = make_order(customer=customer, product=high_product, status=SalesOrder.Status.FULFILLED)
         invoice = Invoice.objects.create(
+            organization=order.organization,
             order=order,
             invoice_number="INV-REPORT-1",
             status=Invoice.Status.PARTIALLY_PAID,
@@ -34,6 +43,7 @@ class ReportsApiTests(APITestCase):
             recorded_by=self.manager,
         )
         Ticket.objects.create(
+            organization=customer.organization,
             customer=customer,
             subject="Report ticket",
             description="Report setup ticket.",
@@ -70,3 +80,23 @@ class ReportsApiTests(APITestCase):
         self.client.force_authenticate(sales_user)
         response = self.client.get("/api/v1/reports/overview/")
         self.assertEqual(response.status_code, 403)
+
+    def test_reports_do_not_include_another_companies_operations(self):
+        other_organization = Organization.objects.create(
+            name="Isolated Reports Company",
+            slug="isolated-reports-company",
+        )
+        other_manager = make_user_in_organization(
+            "isolated_reports_manager",
+            "manager",
+            other_organization,
+        )
+        self.client.force_authenticate(other_manager)
+
+        response = self.client.get("/api/v1/reports/overview/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["customers_count"], 0)
+        self.assertEqual(response.data["active_products_count"], 0)
+        self.assertEqual(response.data["invoices_count"], 0)
+        self.assertEqual(response.data["inventory_quantity_on_hand"], 0)

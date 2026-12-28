@@ -6,8 +6,9 @@ from audit.models import AuditEvent
 from crm.models import Product
 from inventory.models import StockBalance, StockMovement
 from inventory.services import receive_stock
+from organizations.models import Organization
 
-from testing_helpers import make_product, make_user
+from testing_helpers import make_product, make_user, make_user_in_organization
 
 
 class StockReceiptServiceTests(TestCase):
@@ -17,6 +18,7 @@ class StockReceiptServiceTests(TestCase):
 
     def test_receipt_updates_balance_movement_and_audit(self):
         balance, movement = receive_stock(
+            organization=self.product.organization,
             product_id=self.product.pk,
             quantity=7,
             reason="Supplier delivery",
@@ -32,7 +34,13 @@ class StockReceiptServiceTests(TestCase):
 
     def test_invalid_receipt_does_not_change_stock_or_audit(self):
         with self.assertRaises(ValidationError):
-            receive_stock(product_id=self.product.pk, quantity=0, reason="bad", user=self.user)
+            receive_stock(
+                organization=self.product.organization,
+                product_id=self.product.pk,
+                quantity=0,
+                reason="bad",
+                user=self.user,
+            )
         self.assertFalse(StockBalance.objects.filter(product=self.product).exists())
         self.assertFalse(AuditEvent.objects.filter(action="stock.received").exists())
 
@@ -61,3 +69,34 @@ class StockReceiptApiTests(APITestCase):
             format="json",
         )
         self.assertEqual(response.status_code, 403)
+
+    def test_company_cannot_read_or_receive_stock_for_another_company(self):
+        receive_stock(
+            organization=self.product.organization,
+            product_id=self.product.pk,
+            quantity=3,
+            reason="Initial stock",
+        )
+        other_organization = Organization.objects.create(
+            name="Isolated Warehouse Company",
+            slug="isolated-warehouse-company",
+        )
+        other_user = make_user_in_organization(
+            "isolated_warehouse_user",
+            "inventory",
+            other_organization,
+        )
+        self.client.force_authenticate(other_user)
+
+        balance = self.client.get(f"/api/v1/inventory/balances/{self.product.pk}/")
+        movements = self.client.get(f"/api/v1/inventory/products/{self.product.pk}/movements/")
+        receipt = self.client.post(
+            "/api/v1/inventory/receipts/",
+            {"product_id": self.product.pk, "quantity": 5, "reason": "Cross-company attempt"},
+            format="json",
+        )
+
+        self.assertEqual(balance.status_code, 404)
+        self.assertEqual(movements.status_code, 404)
+        self.assertEqual(receipt.status_code, 400)
+        self.assertEqual(StockBalance.objects.get(product=self.product).quantity_on_hand, 3)

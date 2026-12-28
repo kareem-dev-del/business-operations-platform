@@ -9,18 +9,35 @@ from .models import SalesOrder, SalesOrderItem
 
 class SalesOrderItemInputSerializer(serializers.Serializer):
     product_id = serializers.PrimaryKeyRelatedField(
-        queryset=Product.objects.filter(is_active=True)
+        queryset=Product.objects.none()
     )
     quantity = serializers.IntegerField(min_value=1)
 
 
 class SalesOrderCreateSerializer(serializers.Serializer):
-    customer_id = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
+    customer_id = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.none())
     items = SalesOrderItemInputSerializer(many=True, allow_empty=False)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        organization = getattr(request, "organization", None)
+        if organization:
+            self.fields["customer_id"].queryset = Customer.objects.filter(
+                organization=organization
+            )
+            self.fields["items"].child.fields["product_id"].queryset = Product.objects.filter(
+                organization=organization,
+                is_active=True,
+            )
 
     @transaction.atomic
     def create(self, validated_data):
-        order = SalesOrder.objects.create(customer=validated_data["customer_id"])
+        request = self.context["request"]
+        order = SalesOrder.objects.create(
+            organization=request.organization,
+            customer=validated_data["customer_id"],
+        )
         for item_data in validated_data["items"]:
             product = item_data["product_id"]
             SalesOrderItem.objects.create(
@@ -35,6 +52,7 @@ class SalesOrderCreateSerializer(serializers.Serializer):
             entity_id=order.pk,
             summary=f"Sales order {order.pk} was created.",
             actor=self.context["request"].user,
+            organization=request.organization,
             metadata={"customer_id": order.customer_id, "items_count": len(validated_data["items"])},
         )
         return order

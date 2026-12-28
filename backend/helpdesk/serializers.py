@@ -12,14 +12,31 @@ User = get_user_model()
 
 
 class TicketCreateSerializer(serializers.Serializer):
-    customer_id = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
-    sales_order_id = serializers.PrimaryKeyRelatedField(queryset=SalesOrder.objects.all(), required=False, allow_null=True)
+    customer_id = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.none())
+    sales_order_id = serializers.PrimaryKeyRelatedField(queryset=SalesOrder.objects.none(), required=False, allow_null=True)
     subject = serializers.CharField(max_length=200)
     description = serializers.CharField()
     priority = serializers.ChoiceField(choices=Ticket.Priority.choices, default=Ticket.Priority.NORMAL)
     assigned_to_id = serializers.PrimaryKeyRelatedField(
-        queryset=User.objects.filter(is_active=True), source="assigned_to", required=False, allow_null=True
+        queryset=User.objects.none(), source="assigned_to", required=False, allow_null=True
     )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        request = self.context.get("request")
+        organization = getattr(request, "organization", None)
+        if organization:
+            self.fields["customer_id"].queryset = Customer.objects.filter(
+                organization=organization
+            )
+            self.fields["sales_order_id"].queryset = SalesOrder.objects.filter(
+                organization=organization
+            )
+            self.fields["assigned_to_id"].queryset = User.objects.filter(
+                is_active=True,
+                organization_memberships__organization=organization,
+                organization_memberships__is_active=True,
+            )
 
     def validate(self, attrs):
         order = attrs.get("sales_order_id")
@@ -33,12 +50,14 @@ class TicketCreateSerializer(serializers.Serializer):
         customer = validated_data.pop("customer_id")
         order = validated_data.pop("sales_order_id", None)
         ticket = Ticket.objects.create(
+            organization=self.context["request"].organization,
             customer=customer,
             sales_order=order,
             created_by=self.context["request"].user,
             **validated_data,
         )
         record_event(
+            organization=ticket.organization,
             action="ticket.created",
             entity_type="ticket",
             entity_id=ticket.pk,

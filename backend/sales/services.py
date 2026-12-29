@@ -221,7 +221,10 @@ def fulfill_sales_order(*, organization, order_id, user=None):
 
 
 def _locked_quotation(*, organization, quotation_id):
-    return Quotation.objects.select_for_update().select_related(
+    # Lock only the quotation row. converted_order is nullable, and PostgreSQL
+    # rejects FOR UPDATE on the nullable side of the LEFT OUTER JOIN created by
+    # select_related("converted_order").
+    return Quotation.objects.select_for_update(of=("self",)).select_related(
         "customer", "converted_order"
     ).get(pk=quotation_id, organization=organization)
 

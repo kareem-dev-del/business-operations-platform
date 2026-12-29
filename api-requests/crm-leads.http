@@ -1,0 +1,62 @@
+@baseUrl = http://127.0.0.1:8000
+@username = replace-with-your-username
+@password = replace-with-your-password
+@leadId = 1
+
+### Create a lead
+POST {{baseUrl}}/api/v1/leads/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "full_name": "Mona Ali",
+  "phone": "01012345678",
+  "email": "mona@example.test",
+  "source": "referral",
+  "notes": "Interested in a business account."
+}
+
+### List leads
+GET {{baseUrl}}/api/v1/leads/
+Authorization: Basic {{username}} {{password}}
+
+### Filter leads by stage
+GET {{baseUrl}}/api/v1/leads/?status=contacted
+Authorization: Basic {{username}} {{password}}
+
+### Read one lead
+GET {{baseUrl}}/api/v1/leads/{{leadId}}/
+Authorization: Basic {{username}} {{password}}
+
+### Move a lead to another stage
+PATCH {{baseUrl}}/api/v1/leads/{{leadId}}/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "status": "contacted",
+  "notes": "Called and scheduled a follow-up."
+}
+
+### Convert a qualified lead into a customer
+# The lead must be in qualified status and have a phone number.
+POST {{baseUrl}}/api/v1/leads/{{leadId}}/convert/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{}
+
+### Record a follow-up call for a lead
+POST {{baseUrl}}/api/v1/leads/{{leadId}}/activities/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "activity_type": "call",
+  "subject": "Follow-up call",
+  "body": "Discussed requirements and next steps."
+}
+
+### Read the lead's follow-up history
+GET {{baseUrl}}/api/v1/leads/{{leadId}}/activities/
+Authorization: Basic {{username}} {{password}}

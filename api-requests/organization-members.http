@@ -1,0 +1,27 @@
+@baseUrl = http://127.0.0.1:8000
+@username = replace-with-owner-username
+@password = replace-with-owner-password
+@membershipId = 2
+
+### List members in the current company
+GET {{baseUrl}}/api/v1/organizations/members/
+Authorization: Basic {{username}} {{password}}
+
+### Change a member's role
+PATCH {{baseUrl}}/api/v1/organizations/members/{{membershipId}}/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "role": "finance"
+}
+
+### Deactivate a member in this company
+# This does not delete the user account or memberships in other companies.
+PATCH {{baseUrl}}/api/v1/organizations/members/{{membershipId}}/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "is_active": false
+}

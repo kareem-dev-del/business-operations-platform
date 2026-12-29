@@ -8,9 +8,23 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from organizations.scoping import OrganizationQuerysetMixin
 
-from .models import SalesOrder
-from .serializers import SalesOrderCreateSerializer, SalesOrderReadSerializer
+from .models import Quotation, SalesOrder
+from .serializers import (
+    QuotationCreateSerializer,
+    QuotationReadSerializer,
+    QuotationUpdateSerializer,
+    SalesOrderCreateSerializer,
+    SalesOrderReadSerializer,
+)
 from .services import cancel_sales_order, confirm_sales_order, fulfill_sales_order
+from .services import (
+    accept_quotation,
+    convert_quotation_to_order,
+    expire_quotation,
+    reject_quotation,
+    send_quotation,
+    update_draft_quotation,
+)
 
 
 def serialize_order(order):
@@ -18,6 +32,111 @@ def serialize_order(order):
         "items__product"
     ).get(pk=order.pk, organization=order.organization)
     return SalesOrderReadSerializer(order).data
+
+
+def serialize_quotation(quotation):
+    quotation = Quotation.objects.select_related("customer").prefetch_related(
+        "items"
+    ).get(pk=quotation.pk, organization=quotation.organization)
+    return QuotationReadSerializer(quotation).data
+
+
+class QuotationListCreateView(OrganizationQuerysetMixin, generics.ListCreateAPIView):
+    queryset = Quotation.objects.select_related("customer").prefetch_related("items")
+    permission_classes = [HasRoleAccess]
+    role_permissions = {
+        "GET": {Role.SALES, Role.FINANCE, Role.MANAGER},
+        "POST": {Role.SALES, Role.MANAGER},
+    }
+    search_fields = ["customer__full_name", "items__product_name", "items__product_sku"]
+    ordering_fields = ["created_at", "valid_until", "status"]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        status_value = self.request.query_params.get("status")
+        if status_value:
+            if status_value not in Quotation.Status.values:
+                raise ValidationError({"status": "Unsupported quotation status."})
+            queryset = queryset.filter(status=status_value)
+        return queryset.distinct()
+
+    def get_serializer_class(self):
+        if self.request.method == "POST":
+            return QuotationCreateSerializer
+        return QuotationReadSerializer
+
+    def create(self, request, *args, **kwargs):
+        input_serializer = self.get_serializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        quotation = input_serializer.save()
+        return Response(serialize_quotation(quotation), status=status.HTTP_201_CREATED)
+
+
+class QuotationDetailView(OrganizationQuerysetMixin, generics.RetrieveUpdateAPIView):
+    queryset = Quotation.objects.select_related("customer").prefetch_related("items")
+    serializer_class = QuotationReadSerializer
+    permission_classes = [HasRoleAccess]
+    role_permissions = {
+        "GET": {Role.SALES, Role.FINANCE, Role.MANAGER},
+        "PATCH": {Role.SALES, Role.MANAGER},
+    }
+
+    def get_serializer_class(self):
+        if self.request.method == "PATCH":
+            return QuotationUpdateSerializer
+        return QuotationReadSerializer
+
+    def update(self, request, *args, **kwargs):
+        quotation = self.get_object()
+        input_serializer = self.get_serializer(data=request.data)
+        input_serializer.is_valid(raise_exception=True)
+        try:
+            quotation = update_draft_quotation(
+                organization=request.organization,
+                quotation_id=quotation.pk,
+                user=request.user,
+                **input_serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+        return Response(serialize_quotation(quotation), status=status.HTTP_200_OK)
+
+
+class QuotationActionView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {
+        "POST": {Role.SALES, Role.MANAGER},
+    }
+    actions = {
+        "send": send_quotation,
+        "accept": accept_quotation,
+        "reject": reject_quotation,
+        "expire": expire_quotation,
+        "convert": convert_quotation_to_order,
+    }
+
+    def post(self, request, pk, action):
+        handler = self.actions.get(action)
+        if handler is None:
+            raise NotFound("Quotation action not found.")
+        try:
+            result = handler(
+                organization=request.organization,
+                quotation_id=pk,
+                user=request.user,
+            )
+        except Quotation.DoesNotExist as exc:
+            raise NotFound("Quotation not found.") from exc
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+
+        if action == "convert":
+            _, order, created = result
+            response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+            return Response(serialize_order(order), status=response_status)
+        return Response(serialize_quotation(result), status=status.HTTP_200_OK)
 
 
 class SalesOrderListCreateView(OrganizationQuerysetMixin, generics.ListCreateAPIView):

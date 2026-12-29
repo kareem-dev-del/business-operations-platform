@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 
 
 class Organization(models.Model):
@@ -65,3 +66,65 @@ class Membership(models.Model):
 
     def __str__(self):
         return f"{self.user} — {self.organization} ({self.role})"
+
+
+class OrganizationInvitation(models.Model):
+    """Single-use invitation for a person to join one organization."""
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        related_name="invitations",
+    )
+    email = models.EmailField()
+    role = models.CharField(max_length=20, choices=Membership.Role.choices)
+    token_hash = models.CharField(max_length=64, unique=True)
+    invited_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="sent_organization_invitations",
+    )
+    accepted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="accepted_organization_invitations",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "email"],
+                condition=Q(accepted_at__isnull=True, revoked_at__isnull=True),
+                name="unique_open_org_invitation_email",
+            ),
+            models.CheckConstraint(
+                condition=~Q(role=Membership.Role.OWNER),
+                name="org_invitation_role_not_owner",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["organization", "expires_at"], name="org_invite_expiry_idx"),
+        ]
+
+    @property
+    def status(self):
+        from django.utils import timezone
+
+        if self.accepted_at:
+            return "accepted"
+        if self.revoked_at:
+            return "revoked"
+        if self.expires_at <= timezone.now():
+            return "expired"
+        return "pending"
+
+    def __str__(self):
+        return f"Invitation for {self.email} to {self.organization} ({self.status})"

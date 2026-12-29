@@ -1,0 +1,43 @@
+@baseUrl = http://127.0.0.1:8000
+@ownerUsername = replace-with-owner-username
+@ownerPassword = replace-with-owner-password
+@invitationId = replace-with-invitation-id
+@invitationToken = paste-token-returned-once-by-create
+
+### Create a seven-day invitation as company owner
+POST {{baseUrl}}/api/v1/organizations/invitations/
+Authorization: Basic {{ownerUsername}} {{ownerPassword}}
+Content-Type: application/json
+
+{
+  "email": "teammate@example.test",
+  "role": "sales"
+}
+
+### List invitations for the current company (tokens are never returned here)
+GET {{baseUrl}}/api/v1/organizations/invitations/
+Authorization: Basic {{ownerUsername}} {{ownerPassword}}
+
+### Revoke a pending invitation
+POST {{baseUrl}}/api/v1/organizations/invitations/{{invitationId}}/revoke/
+Authorization: Basic {{ownerUsername}} {{ownerPassword}}
+
+### Accept as a new user; use the token from the create response
+POST {{baseUrl}}/api/v1/organizations/invitations/accept/
+Content-Type: application/json
+
+{
+  "token": "{{invitationToken}}",
+  "username": "teammate",
+  "password": "replace-with-a-strong-password",
+  "password_confirm": "replace-with-a-strong-password"
+}
+
+### Accept as an existing user after signing in with the invited email
+POST {{baseUrl}}/api/v1/organizations/invitations/accept/
+Authorization: Basic {{invitedUsername}} {{invitedPassword}}
+Content-Type: application/json
+
+{
+  "token": "{{invitationToken}}"
+}

@@ -48,8 +48,8 @@ def issue_invoice(*, organization, order_id, user):
             InvoiceItem(
                 invoice=invoice,
                 order_item=item,
-                product_name=item.product.name,
-                product_sku=item.product.sku,
+                product_name=item.product_name,
+                product_sku=item.product_sku,
                 quantity=item.quantity,
                 unit_price=item.unit_price,
             )

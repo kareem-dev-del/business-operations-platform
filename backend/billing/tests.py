@@ -40,6 +40,21 @@ class InvoiceAndPaymentTests(TestCase):
         self.assertEqual(item.line_total, Decimal("251.00"))
         self.assertTrue(AuditEvent.objects.filter(action="invoice.issued", actor=self.finance_user).exists())
 
+    def test_invoice_uses_the_sales_order_item_name_and_sku_snapshot(self):
+        self.product.name = "Renamed after the order"
+        self.product.sku = "BILL-RENAMED"
+        self.product.save(update_fields=["name", "sku", "updated_at"])
+
+        invoice = issue_invoice(
+            organization=self.order.organization,
+            order_id=self.order.pk,
+            user=self.finance_user,
+        )
+
+        item = invoice.items.get()
+        self.assertEqual(item.product_name, "Test Product")
+        self.assertEqual(item.product_sku, "BILL-001")
+
     def test_draft_order_cannot_be_invoiced_and_duplicate_invoice_is_rejected(self):
         draft = make_order(customer=self.customer, product=self.product, quantity=1)
         with self.assertRaises(ValidationError):

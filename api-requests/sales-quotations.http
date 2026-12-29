@@ -1,0 +1,72 @@
+@baseUrl = http://127.0.0.1:8000
+@username = replace-with-your-username
+@password = replace-with-your-password
+@customerId = 1
+@productId = 1
+@quotationId = 1
+
+### Create a draft quotation
+POST {{baseUrl}}/api/v1/sales/quotations/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "customer_id": {{customerId}},
+  "valid_until": "2027-01-31",
+  "items": [
+    {
+      "product_id": {{productId}},
+      "quantity": 2
+    }
+  ]
+}
+
+### List quotations
+GET {{baseUrl}}/api/v1/sales/quotations/
+Authorization: Basic {{username}} {{password}}
+
+### Filter draft quotations
+GET {{baseUrl}}/api/v1/sales/quotations/?status=draft
+Authorization: Basic {{username}} {{password}}
+
+### Read one quotation
+GET {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/
+Authorization: Basic {{username}} {{password}}
+
+### Edit a draft quotation
+# If "items" is included, it replaces the full item list. Sent quotations cannot be edited.
+PATCH {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/
+Authorization: Basic {{username}} {{password}}
+Content-Type: application/json
+
+{
+  "valid_until": "2027-02-15",
+  "items": [
+    {
+      "product_id": {{productId}},
+      "quantity": 3
+    }
+  ]
+}
+
+### Send a draft quotation
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/send/
+Authorization: Basic {{username}} {{password}}
+
+### Record customer acceptance after sending
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/accept/
+Authorization: Basic {{username}} {{password}}
+
+### Convert an accepted quotation to a draft sales order
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/convert/
+Authorization: Basic {{username}} {{password}}
+
+### Record customer rejection instead of acceptance
+# Alternative path: use this on a different sent quotation that the customer declined.
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/reject/
+Authorization: Basic {{username}} {{password}}
+
+### Mark a sent quotation expired
+# Alternative path: use this after valid_until has passed, instead of accepting or rejecting.
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/expire/
+Authorization: Basic {{username}} {{password}}

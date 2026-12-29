@@ -67,6 +67,8 @@ def make_order(*, customer, product, quantity=1, status=SalesOrder.Status.DRAFT)
     SalesOrderItem.objects.create(
         order=order,
         product=product,
+        product_name=product.name,
+        product_sku=product.sku,
         quantity=quantity,
         unit_price=product.price,
     )

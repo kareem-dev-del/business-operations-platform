@@ -1,10 +1,14 @@
+from decimal import Decimal
+from datetime import timedelta
+
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from audit.models import AuditEvent
 from inventory.models import StockBalance, StockReservation
-from sales.models import SalesOrder
+from sales.models import Quotation, SalesOrder
 from sales.services import cancel_sales_order, confirm_sales_order, fulfill_sales_order
 from organizations.models import Organization
 
@@ -150,3 +154,346 @@ class SalesFulfillmentApiWorkflowTests(APITestCase):
         balance.refresh_from_db()
         self.assertEqual(balance.quantity_on_hand, 3)
         self.assertEqual(balance.quantity_reserved, 0)
+
+
+class QuotationApiTests(APITestCase):
+    def setUp(self):
+        self.sales_user = make_user("quotation_sales", "sales")
+        self.inventory_user = make_user("quotation_inventory", "inventory")
+        self.customer = make_customer(name="Quotation Customer")
+        self.product = make_product(name="Wireless Mouse", sku="QUOTE-MOUSE-1", price="450.00")
+
+    def test_sales_can_create_draft_quotation_with_price_snapshots(self):
+        self.client.force_authenticate(self.sales_user)
+        response = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 2}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        quotation = Quotation.objects.get(pk=response.data["id"])
+        item = quotation.items.get()
+        self.assertEqual(quotation.status, Quotation.Status.DRAFT)
+        self.assertEqual(quotation.organization, self.customer.organization)
+        self.assertEqual(item.product_name, "Wireless Mouse")
+        self.assertEqual(item.product_sku, "QUOTE-MOUSE-1")
+        self.assertEqual(item.unit_price, Decimal("450.00"))
+        self.assertEqual(response.data["total_amount"], "900.00")
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action="quotation.created",
+                entity_id=str(quotation.pk),
+            ).exists()
+        )
+
+    def test_quotation_snapshots_do_not_change_when_product_changes(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        self.product.name = "Updated product name"
+        self.product.price = "500.00"
+        self.product.save(update_fields=["name", "price", "updated_at"])
+
+        detail = self.client.get(f"/api/v1/sales/quotations/{created.data['id']}/")
+
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["items"][0]["product_name"], "Wireless Mouse")
+        self.assertEqual(detail.data["items"][0]["unit_price"], "450.00")
+        self.assertEqual(detail.data["total_amount"], "450.00")
+
+    def test_duplicate_product_in_quotation_is_rejected(self):
+        self.client.force_authenticate(self.sales_user)
+        response = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [
+                    {"product_id": self.product.pk, "quantity": 1},
+                    {"product_id": self.product.pk, "quantity": 2},
+                ],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Quotation.objects.exists())
+
+    def test_inventory_role_cannot_create_quotation(self):
+        self.client.force_authenticate(self.inventory_user)
+        response = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(Quotation.objects.exists())
+
+    def test_company_cannot_read_or_create_quotation_using_other_company_records(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        other_organization = Organization.objects.create(
+            name="Quotation Company B",
+            slug="quotation-company-b",
+        )
+        other_user = make_user_in_organization(
+            "quotation_company_b_sales",
+            "sales",
+            other_organization,
+        )
+        self.client.force_authenticate(other_user)
+
+        detail = self.client.get(f"/api/v1/sales/quotations/{created.data['id']}/")
+        cross_company_create = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(detail.status_code, 404)
+        self.assertEqual(cross_company_create.status_code, 400)
+
+    def test_accepted_quotation_converts_once_and_preserves_approved_prices(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 2}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+        self.product.name = "New catalogue name"
+        self.product.price = "600.00"
+        self.product.save(update_fields=["name", "price", "updated_at"])
+
+        sent = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/send/")
+        accepted = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/accept/")
+        converted = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/convert/")
+        repeated = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/convert/")
+
+        self.assertEqual(sent.status_code, 200)
+        self.assertEqual(sent.data["status"], Quotation.Status.SENT)
+        self.assertEqual(accepted.status_code, 200)
+        self.assertEqual(accepted.data["status"], Quotation.Status.ACCEPTED)
+        self.assertEqual(converted.status_code, 201)
+        self.assertEqual(converted.data["status"], SalesOrder.Status.DRAFT)
+        self.assertEqual(repeated.status_code, 200)
+        self.assertEqual(repeated.data["id"], converted.data["id"])
+
+        quotation = Quotation.objects.get(pk=quotation_id)
+        order = SalesOrder.objects.get(pk=converted.data["id"])
+        order_item = order.items.get()
+        self.assertEqual(quotation.status, Quotation.Status.CONVERTED)
+        self.assertEqual(quotation.converted_order, order)
+        self.assertEqual(order.customer, self.customer)
+        self.assertEqual(order_item.product_name, "Wireless Mouse")
+        self.assertEqual(order_item.product_sku, "QUOTE-MOUSE-1")
+        self.assertEqual(order_item.unit_price, Decimal("450.00"))
+        self.assertEqual(order_item.quantity, 2)
+        self.assertEqual(SalesOrder.objects.filter(customer=self.customer).count(), 1)
+
+    def test_only_sent_quotation_can_be_accepted_and_only_accepted_can_convert(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+
+        accept_draft = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/accept/")
+        convert_draft = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/convert/")
+
+        self.assertEqual(accept_draft.status_code, 400)
+        self.assertEqual(convert_draft.status_code, 400)
+        self.assertFalse(SalesOrder.objects.filter(customer=self.customer).exists())
+
+    def test_sent_quotation_can_be_rejected(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+
+        self.client.post(f"/api/v1/sales/quotations/{quotation_id}/send/")
+        rejected = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/reject/")
+
+        self.assertEqual(rejected.status_code, 200)
+        self.assertEqual(rejected.data["status"], Quotation.Status.REJECTED)
+
+    def test_expired_sent_quotation_cannot_be_accepted(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "valid_until": timezone.localdate().isoformat(),
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+        self.client.post(f"/api/v1/sales/quotations/{quotation_id}/send/")
+        quotation = Quotation.objects.get(pk=quotation_id)
+        quotation.valid_until = timezone.localdate() - timedelta(days=1)
+        quotation.save(update_fields=["valid_until", "updated_at"])
+
+        accepted = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/accept/")
+        expired = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/expire/")
+
+        self.assertEqual(accepted.status_code, 400)
+        self.assertEqual(expired.status_code, 200)
+        self.assertEqual(expired.data["status"], Quotation.Status.EXPIRED)
+
+    def test_company_cannot_convert_another_company_quotation(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+        self.client.post(f"/api/v1/sales/quotations/{quotation_id}/send/")
+        self.client.post(f"/api/v1/sales/quotations/{quotation_id}/accept/")
+        other_organization = Organization.objects.create(
+            name="Quotation Company C",
+            slug="quotation-company-c",
+        )
+        other_user = make_user_in_organization(
+            "quotation_company_c_sales",
+            "sales",
+            other_organization,
+        )
+        self.client.force_authenticate(other_user)
+
+        response = self.client.post(f"/api/v1/sales/quotations/{quotation_id}/convert/")
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(SalesOrder.objects.filter(customer=self.customer).exists())
+
+    def test_sales_can_edit_draft_and_replace_quotation_items(self):
+        replacement_product = make_product(
+            name="USB Hub",
+            sku="QUOTE-HUB-1",
+            price="200.00",
+        )
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+
+        updated = self.client.patch(
+            f"/api/v1/sales/quotations/{created.data['id']}/",
+            {
+                "valid_until": "2027-02-15",
+                "items": [{"product_id": replacement_product.pk, "quantity": 3}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.data["valid_until"], "2027-02-15")
+        self.assertEqual(updated.data["items"][0]["product_name"], "USB Hub")
+        self.assertEqual(updated.data["items"][0]["quantity"], 3)
+        self.assertEqual(updated.data["total_amount"], "600.00")
+        self.assertTrue(
+            AuditEvent.objects.filter(
+                action="quotation.updated",
+                entity_id=str(created.data["id"]),
+            ).exists()
+        )
+
+    def test_sent_quotation_is_immutable(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        quotation_id = created.data["id"]
+        self.client.post(f"/api/v1/sales/quotations/{quotation_id}/send/")
+
+        response = self.client.patch(
+            f"/api/v1/sales/quotations/{quotation_id}/",
+            {"valid_until": "2027-02-15"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        quotation = Quotation.objects.get(pk=quotation_id)
+        self.assertEqual(quotation.status, Quotation.Status.SENT)
+        self.assertIsNone(quotation.valid_until)
+
+    def test_draft_quotation_cannot_be_changed_to_another_company_customer(self):
+        self.client.force_authenticate(self.sales_user)
+        created = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 1}],
+            },
+            format="json",
+        )
+        other_organization = Organization.objects.create(
+            name="Quotation Customer Company",
+            slug="quotation-customer-company",
+        )
+        other_customer = make_customer(
+            name="Other company customer",
+            phone="01021212121",
+            organization=other_organization,
+        )
+
+        response = self.client.patch(
+            f"/api/v1/sales/quotations/{created.data['id']}/",
+            {"customer_id": other_customer.pk},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        quotation = Quotation.objects.get(pk=created.data["id"])
+        self.assertEqual(quotation.customer, self.customer)

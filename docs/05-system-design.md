@@ -60,6 +60,7 @@ flowchart LR
 - الاختبارات الأساسية تنشئ شركتين وتثبت أن المستخدم لا يقرأ أو يعدل أو يربط سجلات الشركة الأخرى، حتى عند معرفة IDs.
 - التسجيل ينشئ Organization والمالك الأول والعضوية ضمن transaction واحدة؛ لو فشل أي جزء لا يبقى حساب شركة ناقص.
 - ترحيل البيانات القديمة يضع السجلات الحالية تحت شركة `legacy-company` حتى لا تضيع، وينشئ عضويات للأعضاء الذين لديهم أدوار معروفة.
+- المالك يستطيع عرض عضويات شركته وتعديل دور العضو أو تعطيل عضويته عبر API. تعطيل العضوية لا يحذف حساب المستخدم أو عضوياته في شركات أخرى. يستطيع أيضًا إنشاء دعوة صالحة لسبعة أيام، وإلغاءها، ومراجعة حالتها. الدعوة تستخدم token عشوائيًا يُعرض مرة واحدة، ويُحفظ hash فقط في قاعدة البيانات. القبول ينشئ حسابًا جديدًا أو يضيف مستخدمًا موجودًا بعد تسجيل دخوله بالبريد المدعو. إرسال البريد نفسه مؤجل حتى إعداد خدمة البريد؛ حاليًا يشارك المالك token يدويًا.
 
 خطط الاشتراك والتحصيل الدوري وعمليات إدارة المنصة ليست ضمن مرحلة تأسيس العزل. نضيفها بعد وضوح احتياجات الشركات ونموذج التسعير.
 
@@ -100,6 +101,14 @@ sequenceDiagram
 
 إذا لم تتوفر كمية، ترجع العملية خطأ واضحًا ولا يبقى طلب أو حجز جزئي. إذا أعاد العميل إرسال الطلب بعد timeout، نضيف لاحقًا حماية idempotency للعمليات المناسبة.
 
+## CRM Leads — قرارات التنفيذ الحالية
+
+الـLead يمثل شخصًا أو جهة مهتمة قبل إنشاء سجل Customer رسمي. في أول نسخة يحتوي على الاسم ووسيلة تواصل واحدة على الأقل، مصدر الاهتمام، المرحلة الحالية، ملاحظات، وموظف مبيعات مسؤول اختياريًا. الموظف المسؤول لازم يكون عضوًا نشطًا في الشركة نفسها.
+
+المراحل المتاحة هي `new` و`contacted` و`qualified` و`lost` و`converted`. لا نسمح بوضع `converted` من تحديث عادي؛ `POST /api/v1/leads/{id}/convert/` وحده يحول Lead مؤهلًا إلى Customer ويحفظ العلاقة والتوقيت داخل transaction واحدة. تكرار الطلب يرجع نفس العميل. التحويل يتطلب رقم هاتف لأن Customer يتطلبه. سجل المتابعة مستقل عن الملاحظات: كل مكالمة أو إيميل أو اجتماع أو ملاحظة تنشأ كـLeadActivity مرتبطة بالشركة والـLead والكاتب، ويمكن عرضها وإضافتها دون تعديل أو حذف.
+
+واجهات النسخة الحالية: `POST/GET /api/v1/leads/`، و`GET/PATCH/PUT /api/v1/leads/{id}/`، و`POST /api/v1/leads/{id}/convert/`، و`GET/POST /api/v1/leads/{id}/activities/`. تدعم القائمة البحث والتصفية حسب المرحلة أو المصدر، وكل الطلبات محكومة بدور المبيعات أو المدير وبنطاق الشركة الحالية.
+
 ## 6. الحدود البيانية المبدئية
 
 ```text
@@ -120,7 +129,7 @@ User 1 ── * AuditEvent
 
 ## 7. حالات العمل الأولية
 
-- **Lead:** new → contacted → qualified / lost → converted.
+- **Lead:** new → contacted → qualified / lost؛ التحويل إلى Customer عملية مستقلة من qualified فقط.
 - **Quotation:** draft → sent → accepted / rejected / expired.
 - **Sales Order:** confirmed → reserved → fulfilled، أو cancelled.
 - **Invoice:** draft → issued → partially_paid → paid، أو void.
@@ -140,9 +149,14 @@ User 1 ── * AuditEvent
 
 - `POST/GET /api/v1/leads/`
 - `POST /api/v1/organizations/register/` — تسجيل شركة ومالكها الأول.
+- `GET/POST /api/v1/organizations/invitations/` — عرض الدعوات وإنشاء دعوة من المالك.
+- `POST /api/v1/organizations/invitations/accept/` — قبول دعوة بحساب جديد أو بحساب موجود مسجل دخوله.
+- `POST /api/v1/organizations/invitations/{id}/revoke/` — إلغاء دعوة معلقة.
 - `POST/GET /api/v1/customers/`
 - `POST/GET /api/v1/products/`
-- `POST/GET /api/v1/quotations/`
+- `POST/GET /api/v1/sales/quotations/`
+- `GET/PATCH /api/v1/sales/quotations/{id}/`; PATCH is allowed only while the quotation is a draft. If `items` is provided, it replaces the full item list.
+- `POST /api/v1/sales/quotations/{id}/send/`, `accept/`, `reject/`, `expire/`, and `convert/` actions.
 - `POST /api/v1/quotations/{id}/accept`
 - `POST /api/v1/sales-orders/{id}/cancel`
 - `POST /api/v1/invoices/{id}/payments`

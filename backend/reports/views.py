@@ -1,6 +1,5 @@
 from access_control.permissions import HasRoleAccess, Role
 from drf_spectacular.utils import extend_schema
-from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -8,8 +7,14 @@ from .serializers import (
     LowStockQuerySerializer,
     LowStockReportSerializer,
     OverviewReportSerializer,
+    SalesPerformanceQuerySerializer,
+    SalesPerformanceReportSerializer,
 )
-from .services import get_low_stock_report, get_overview_report
+from .services import (
+    get_low_stock_report,
+    get_overview_report,
+    get_sales_performance_report,
+)
 
 
 class OverviewReportView(APIView):
@@ -44,3 +49,23 @@ class LowStockReportView(APIView):
         )
         data = {"threshold": threshold, "count": len(products), "products": products}
         return Response(LowStockReportSerializer(data).data)
+
+
+class SalesPerformanceReportView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {
+        "GET": {Role.SALES, Role.FINANCE, Role.MANAGER},
+    }
+
+    @extend_schema(
+        parameters=[SalesPerformanceQuerySerializer],
+        responses=SalesPerformanceReportSerializer,
+    )
+    def get(self, request):
+        query = SalesPerformanceQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        report = get_sales_performance_report(
+            organization=request.organization,
+            **query.validated_data,
+        )
+        return Response(SalesPerformanceReportSerializer(report).data)

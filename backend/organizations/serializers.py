@@ -134,6 +134,10 @@ class OrganizationInvitationReadSerializer(serializers.ModelSerializer):
 class OrganizationInvitationCreatedSerializer(OrganizationInvitationReadSerializer):
     token = serializers.CharField(read_only=True)
 
+    class Meta(OrganizationInvitationReadSerializer.Meta):
+        fields = [*OrganizationInvitationReadSerializer.Meta.fields, "token"]
+        read_only_fields = fields
+
 
 class OrganizationInvitationAcceptSerializer(serializers.Serializer):
     token = serializers.CharField(trim_whitespace=True)

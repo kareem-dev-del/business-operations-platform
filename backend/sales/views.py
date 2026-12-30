@@ -116,6 +116,14 @@ class QuotationActionView(APIView):
         "convert": convert_quotation_to_order,
     }
 
+    @extend_schema(
+        request=None,
+        responses={
+            status.HTTP_200_OK: QuotationReadSerializer,
+            status.HTTP_201_CREATED: SalesOrderReadSerializer,
+        },
+        description="Apply a quotation workflow action; convert creates or returns its linked sales order.",
+    )
     def post(self, request, pk, action):
         handler = self.actions.get(action)
         if handler is None:

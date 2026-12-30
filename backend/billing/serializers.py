@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from .models import Invoice, InvoiceItem, Payment
+from .models import Invoice, InvoiceItem, Payment, Refund
 
 
 class InvoiceItemReadSerializer(serializers.ModelSerializer):
@@ -36,10 +36,19 @@ class PaymentReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
+class RefundReadSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Refund
+        fields = ["id", "payment", "idempotency_key", "amount", "reason", "reference", "recorded_by", "created_at"]
+        read_only_fields = fields
+
+
 class InvoiceReadSerializer(serializers.ModelSerializer):
     items = InvoiceItemReadSerializer(many=True, read_only=True)
     payments = PaymentReadSerializer(many=True, read_only=True)
+    refunds = RefundReadSerializer(many=True, read_only=True)
     paid_amount = serializers.SerializerMethodField()
+    refunded_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
 
     class Meta:
@@ -51,15 +60,23 @@ class InvoiceReadSerializer(serializers.ModelSerializer):
             "status",
             "total_amount",
             "paid_amount",
+            "refunded_amount",
             "remaining_amount",
             "items",
             "payments",
+            "refunds",
             "issued_at",
+            "void_reason",
+            "voided_at",
         ]
         read_only_fields = fields
 
     def get_paid_amount(self, invoice):
-        return sum((payment.amount for payment in invoice.payments.all()), Decimal("0.00"))
+        paid = sum((payment.amount for payment in invoice.payments.all()), Decimal("0.00"))
+        return paid - self.get_refunded_amount(invoice)
+
+    def get_refunded_amount(self, invoice):
+        return sum((refund.amount for refund in invoice.refunds.all()), Decimal("0.00"))
 
     def get_remaining_amount(self, invoice):
         return invoice.total_amount - self.get_paid_amount(invoice)
@@ -69,4 +86,16 @@ class PaymentCreateSerializer(serializers.Serializer):
     idempotency_key = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
     method = serializers.ChoiceField(choices=Payment.Method.choices)
+    reference = serializers.CharField(max_length=100, required=False, allow_blank=True)
+
+
+class InvoiceVoidSerializer(serializers.Serializer):
+    reason = serializers.CharField(allow_blank=False, trim_whitespace=True)
+
+
+class RefundCreateSerializer(serializers.Serializer):
+    idempotency_key = serializers.UUIDField()
+    payment_id = serializers.IntegerField(min_value=1)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
+    reason = serializers.CharField(allow_blank=False, trim_whitespace=True)
     reference = serializers.CharField(max_length=100, required=False, allow_blank=True)

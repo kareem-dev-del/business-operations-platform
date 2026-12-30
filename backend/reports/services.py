@@ -1,6 +1,6 @@
 from django.db.models import Count, F, Sum
 
-from billing.models import Invoice, Payment
+from billing.models import Invoice, Payment, Refund
 from crm.models import Customer, Product
 from helpdesk.models import Ticket
 from inventory.models import StockBalance
@@ -21,6 +21,10 @@ def get_overview_report(*, organization):
     payments_received = Payment.objects.filter(invoice__in=valid_invoices).aggregate(
         total=Sum("amount")
     )["total"] or 0
+    refunds_issued = Refund.objects.filter(invoice__in=valid_invoices).aggregate(
+        total=Sum("amount")
+    )["total"] or 0
+    payments_received -= refunds_issued
 
     stock = StockBalance.objects.filter(organization=organization).aggregate(
         on_hand=Sum("quantity_on_hand"),
@@ -36,6 +40,7 @@ def get_overview_report(*, organization):
         "invoices_count": valid_invoices.count(),
         "invoiced_total": invoiced_total,
         "payments_received": payments_received,
+        "refunds_issued": refunds_issued,
         "outstanding_balance": invoiced_total - payments_received,
         "inventory_quantity_on_hand": on_hand,
         "inventory_quantity_reserved": reserved,

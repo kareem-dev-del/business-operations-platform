@@ -41,3 +41,7 @@ Sales and managers can create and edit draft quotations using `/api/v1/sales/quo
 ## Order-to-cash workflow
 
 The current API supports a complete operational path: sales creates, sends, and accepts a quotation; converts it to a sales order; confirms the order to reserve stock; inventory fulfills it; finance issues an invoice and records payments. Roles change at the inventory and finance steps. Retrying confirmation, fulfillment, or invoice issuance returns the current existing record without repeating stock or invoice side effects. Each payment request requires a unique idempotency key; retrying the same key and payload returns the original payment instead of charging the invoice twice. The walkthrough in `api-requests/order-to-cash.http` and `OrderToCashApiWorkflowTests` exercise this path across modules.
+
+## Invoice voids and refunds
+
+Finance can void an unpaid issued invoice with a required reason. Invoices that have ever received a payment cannot be voided, even after a full refund; this preserves the accounting trail. Refunds are recorded against a specific payment, require a reason and idempotency key, and cannot exceed that payment's unrefunded amount. Invoice balances and finance overview reports show net payments after refunds. See `api-requests/invoice-void-refunds.http` and `billing.tests` for examples and rules.

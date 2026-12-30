@@ -1,4 +1,5 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -31,7 +32,8 @@ class InvoiceAndPaymentTests(TestCase):
         )
 
     def test_issue_invoice_snapshots_items_and_total(self):
-        invoice = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        invoice, created = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        self.assertTrue(created)
         self.assertEqual(invoice.total_amount, Decimal("251.00"))
         self.assertEqual(invoice.status, Invoice.Status.ISSUED)
         item = invoice.items.get()
@@ -45,37 +47,47 @@ class InvoiceAndPaymentTests(TestCase):
         self.product.sku = "BILL-RENAMED"
         self.product.save(update_fields=["name", "sku", "updated_at"])
 
-        invoice = issue_invoice(
+        invoice, created = issue_invoice(
             organization=self.order.organization,
             order_id=self.order.pk,
             user=self.finance_user,
         )
+        self.assertTrue(created)
 
         item = invoice.items.get()
         self.assertEqual(item.product_name, "Test Product")
         self.assertEqual(item.product_sku, "BILL-001")
 
-    def test_draft_order_cannot_be_invoiced_and_duplicate_invoice_is_rejected(self):
+    def test_draft_order_cannot_be_invoiced_and_invoice_retry_returns_existing(self):
         draft = make_order(customer=self.customer, product=self.product, quantity=1)
         with self.assertRaises(ValidationError):
             issue_invoice(organization=draft.organization, order_id=draft.pk, user=self.finance_user)
-        invoice = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
-        with self.assertRaises(ValidationError):
-            issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        invoice, created = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        retried_invoice, retry_created = issue_invoice(
+            organization=self.order.organization,
+            order_id=self.order.pk,
+            user=self.finance_user,
+        )
+        self.assertTrue(created)
+        self.assertFalse(retry_created)
+        self.assertEqual(retried_invoice.pk, invoice.pk)
         self.assertEqual(Invoice.objects.filter(order=self.order).count(), 1)
         self.assertEqual(invoice.order_id, self.order.pk)
+        self.assertEqual(AuditEvent.objects.filter(action="invoice.issued").count(), 1)
 
     def test_partial_and_final_payments_update_status(self):
-        invoice = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
-        first = record_payment(
+        invoice, _ = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        first, created = record_payment(
             organization=self.order.organization,
             invoice_id=invoice.pk,
             amount=Decimal("100.00"),
             method=Payment.Method.CASH,
+            idempotency_key=uuid4(),
             user=self.finance_user,
         )
         invoice.refresh_from_db()
         self.assertEqual(first.amount, Decimal("100.00"))
+        self.assertTrue(created)
         self.assertEqual(invoice.status, Invoice.Status.PARTIALLY_PAID)
 
         record_payment(
@@ -84,6 +96,7 @@ class InvoiceAndPaymentTests(TestCase):
             amount=Decimal("151.00"),
             method=Payment.Method.BANK_TRANSFER,
             reference="BANK-TEST-1",
+            idempotency_key=uuid4(),
             user=self.finance_user,
         )
         invoice.refresh_from_db()
@@ -92,17 +105,81 @@ class InvoiceAndPaymentTests(TestCase):
         self.assertEqual(AuditEvent.objects.filter(action="payment.recorded").count(), 2)
 
     def test_overpayment_is_rejected_without_creating_a_payment(self):
-        invoice = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
+        invoice, _ = issue_invoice(organization=self.order.organization, order_id=self.order.pk, user=self.finance_user)
         with self.assertRaises(ValidationError):
             record_payment(
                 organization=self.order.organization,
                 invoice_id=invoice.pk,
                 amount=Decimal("251.01"),
                 method=Payment.Method.CASH,
+                idempotency_key=uuid4(),
                 user=self.finance_user,
             )
         self.assertEqual(invoice.payments.count(), 0)
         self.assertFalse(AuditEvent.objects.filter(action="payment.recorded").exists())
+
+    def test_replaying_same_idempotency_key_returns_existing_payment(self):
+        invoice, _ = issue_invoice(
+            organization=self.order.organization,
+            order_id=self.order.pk,
+            user=self.finance_user,
+        )
+        key = uuid4()
+        first, first_created = record_payment(
+            organization=self.order.organization,
+            invoice_id=invoice.pk,
+            amount=Decimal("100.00"),
+            method=Payment.Method.CASH,
+            reference="CASH-IDEMP-1",
+            idempotency_key=key,
+            user=self.finance_user,
+        )
+        replay, replay_created = record_payment(
+            organization=self.order.organization,
+            invoice_id=invoice.pk,
+            amount=Decimal("100.00"),
+            method=Payment.Method.CASH,
+            reference="CASH-IDEMP-1",
+            idempotency_key=key,
+            user=self.finance_user,
+        )
+
+        self.assertTrue(first_created)
+        self.assertFalse(replay_created)
+        self.assertEqual(first.pk, replay.pk)
+        self.assertEqual(Payment.objects.filter(invoice=invoice).count(), 1)
+        self.assertEqual(AuditEvent.objects.filter(action="payment.recorded").count(), 1)
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.status, Invoice.Status.PARTIALLY_PAID)
+
+    def test_reusing_idempotency_key_with_different_payload_is_rejected(self):
+        invoice, _ = issue_invoice(
+            organization=self.order.organization,
+            order_id=self.order.pk,
+            user=self.finance_user,
+        )
+        key = uuid4()
+        record_payment(
+            organization=self.order.organization,
+            invoice_id=invoice.pk,
+            amount=Decimal("100.00"),
+            method=Payment.Method.CASH,
+            idempotency_key=key,
+            user=self.finance_user,
+        )
+
+        with self.assertRaises(ValidationError):
+            record_payment(
+                organization=self.order.organization,
+                invoice_id=invoice.pk,
+                amount=Decimal("150.00"),
+                method=Payment.Method.CASH,
+                idempotency_key=key,
+                user=self.finance_user,
+            )
+
+        self.assertEqual(Payment.objects.filter(invoice=invoice).count(), 1)
+        self.assertEqual(AuditEvent.objects.filter(action="payment.recorded").count(), 1)
 from rest_framework.test import APITestCase
 
 from billing.models import Invoice, Payment
@@ -133,7 +210,12 @@ class BillingApiRoleTests(APITestCase):
 
         payment = self.client.post(
             f"/api/v1/billing/invoices/{invoice_id}/payments/",
-            {"amount": "180.00", "method": "cash", "reference": "CASH-API-1"},
+            {
+                "idempotency_key": str(uuid4()),
+                "amount": "180.00",
+                "method": "cash",
+                "reference": "CASH-API-1",
+            },
             format="json",
         )
         self.assertEqual(payment.status_code, 201)
@@ -151,14 +233,14 @@ class BillingApiRoleTests(APITestCase):
         self.client.force_authenticate(self.sales_user)
         response = self.client.post(
             f"/api/v1/billing/invoices/{invoice.pk}/payments/",
-            {"amount": "10.00", "method": "cash"},
+            {"idempotency_key": str(uuid4()), "amount": "10.00", "method": "cash"},
             format="json",
         )
         self.assertEqual(response.status_code, 403)
         self.assertEqual(invoice.payments.count(), 0)
 
     def test_company_cannot_read_or_pay_another_companies_invoice(self):
-        invoice = issue_invoice(
+        invoice, _ = issue_invoice(
             organization=self.order.organization,
             order_id=self.order.pk,
             user=self.finance_user,
@@ -178,7 +260,7 @@ class BillingApiRoleTests(APITestCase):
         detail = self.client.get(f"/api/v1/billing/invoices/{invoice.pk}/")
         payment = self.client.post(
             f"/api/v1/billing/invoices/{invoice.pk}/payments/",
-            {"amount": "1.00", "method": "cash"},
+            {"idempotency_key": str(uuid4()), "amount": "1.00", "method": "cash"},
             format="json",
         )
 

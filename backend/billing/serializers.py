@@ -24,7 +24,15 @@ class InvoiceItemReadSerializer(serializers.ModelSerializer):
 class PaymentReadSerializer(serializers.ModelSerializer):
     class Meta:
         model = Payment
-        fields = ["id", "amount", "method", "reference", "recorded_by", "received_at"]
+        fields = [
+            "id",
+            "idempotency_key",
+            "amount",
+            "method",
+            "reference",
+            "recorded_by",
+            "received_at",
+        ]
         read_only_fields = fields
 
 
@@ -58,6 +66,7 @@ class InvoiceReadSerializer(serializers.ModelSerializer):
 
 
 class PaymentCreateSerializer(serializers.Serializer):
+    idempotency_key = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.01"))
     method = serializers.ChoiceField(choices=Payment.Method.choices)
     reference = serializers.CharField(max_length=100, required=False, allow_blank=True)

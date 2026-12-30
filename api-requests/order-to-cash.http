@@ -1,0 +1,89 @@
+@baseUrl = http://127.0.0.1:8000
+@salesUsername = replace-with-sales-username
+@salesPassword = replace-with-sales-password
+@inventoryUsername = replace-with-inventory-username
+@inventoryPassword = replace-with-inventory-password
+@financeUsername = replace-with-finance-username
+@financePassword = replace-with-finance-password
+@customerId = replace-with-customer-id
+@productId = replace-with-product-id
+@quotationId = replace-after-creating-quotation
+@orderId = replace-after-converting-quotation
+@invoiceId = replace-after-issuing-invoice
+
+### 1. Sales creates a draft quotation
+POST {{baseUrl}}/api/v1/sales/quotations/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+Content-Type: application/json
+
+{
+  "customer_id": {{customerId}},
+  "items": [
+    { "product_id": {{productId}}, "quantity": 2 }
+  ]
+}
+
+### 2. Sales sends the quotation
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/send/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### 3. Record customer acceptance
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/accept/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### 4. Convert the accepted quotation to one draft order
+POST {{baseUrl}}/api/v1/sales/quotations/{{quotationId}}/convert/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### 5. Sales confirms the order and reserves stock
+POST {{baseUrl}}/api/v1/sales/orders/{{orderId}}/confirm/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### Retry confirmation after a timeout: does not create another reservation
+POST {{baseUrl}}/api/v1/sales/orders/{{orderId}}/confirm/
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### 6. Inventory fulfills the confirmed order and records delivery
+POST {{baseUrl}}/api/v1/sales/orders/{{orderId}}/fulfill/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+
+### Retry fulfillment after a timeout: does not create another delivery movement
+POST {{baseUrl}}/api/v1/sales/orders/{{orderId}}/fulfill/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+
+### 7. Finance issues one invoice from the fulfilled order
+POST {{baseUrl}}/api/v1/billing/orders/{{orderId}}/invoice/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+
+### Retry invoice issuance after a timeout: returns the same invoice with HTTP 200
+POST {{baseUrl}}/api/v1/billing/orders/{{orderId}}/invoice/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+
+### 8. Finance records a payment (repeat with remaining balance if partial)
+POST {{baseUrl}}/api/v1/billing/invoices/{{invoiceId}}/payments/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "6a2c6c5c-f00d-4f11-8c00-94be7af5d5f1",
+  "amount": "100.00",
+  "method": "cash",
+  "reference": "OTC-CASH-001"
+}
+
+### 9. Read invoice status and remaining balance
+GET {{baseUrl}}/api/v1/billing/invoices/{{invoiceId}}/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+
+### Retry the same payment after a timeout: reuse its exact idempotency key and payload
+# This returns the original payment with HTTP 200 and does not record another payment.
+POST {{baseUrl}}/api/v1/billing/invoices/{{invoiceId}}/payments/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "6a2c6c5c-f00d-4f11-8c00-94be7af5d5f1",
+  "amount": "100.00",
+  "method": "cash",
+  "reference": "OTC-CASH-001"
+}

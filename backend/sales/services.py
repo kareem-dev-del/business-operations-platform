@@ -31,6 +31,8 @@ def _get_locked_balances(product_ids):
 def confirm_sales_order(*, organization, order_id, user=None):
     order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
 
+    if order.status == SalesOrder.Status.CONFIRMED:
+        return order
     if order.status != SalesOrder.Status.DRAFT:
         raise ValidationError({"status": "Only draft orders can be confirmed."})
 
@@ -92,6 +94,8 @@ def confirm_sales_order(*, organization, order_id, user=None):
 def cancel_sales_order(*, organization, order_id, user=None):
     order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
 
+    if order.status == SalesOrder.Status.CANCELLED:
+        return order
     if order.status == SalesOrder.Status.DRAFT:
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status", "updated_at"])
@@ -156,6 +160,8 @@ def cancel_sales_order(*, organization, order_id, user=None):
 @transaction.atomic
 def fulfill_sales_order(*, organization, order_id, user=None):
     order = SalesOrder.objects.select_for_update().get(pk=order_id, organization=organization)
+    if order.status == SalesOrder.Status.FULFILLED:
+        return order
     if order.status != SalesOrder.Status.CONFIRMED:
         raise ValidationError({"status": "Only confirmed orders can be fulfilled."})
 

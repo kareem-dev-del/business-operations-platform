@@ -41,10 +41,20 @@ class InvoiceIssueView(APIView):
         "POST": {Role.FINANCE, Role.SALES, Role.MANAGER},
     }
 
-    @extend_schema(request=None, responses={status.HTTP_201_CREATED: InvoiceReadSerializer})
+    @extend_schema(
+        request=None,
+        responses={
+            status.HTTP_200_OK: InvoiceReadSerializer,
+            status.HTTP_201_CREATED: InvoiceReadSerializer,
+        },
+        description=(
+            "Issue one invoice from a fulfilled order. Repeating the request returns the "
+            "existing invoice without creating duplicate invoice items or audit events."
+        ),
+    )
     def post(self, request, order_id):
         try:
-            invoice = issue_invoice(
+            invoice, created = issue_invoice(
                 organization=request.organization,
                 order_id=order_id,
                 user=request.user,
@@ -57,7 +67,8 @@ class InvoiceIssueView(APIView):
         invoice = Invoice.objects.select_related("order").prefetch_related(
             "items", "payments"
         ).get(pk=invoice.pk, organization=request.organization)
-        return Response(InvoiceReadSerializer(invoice).data, status=status.HTTP_201_CREATED)
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(InvoiceReadSerializer(invoice).data, status=response_status)
 
 
 class InvoicePaymentCreateView(APIView):
@@ -66,12 +77,22 @@ class InvoicePaymentCreateView(APIView):
         "POST": {Role.FINANCE, Role.MANAGER},
     }
 
-    @extend_schema(request=PaymentCreateSerializer, responses={status.HTTP_201_CREATED: PaymentReadSerializer})
+    @extend_schema(
+        request=PaymentCreateSerializer,
+        responses={
+            status.HTTP_200_OK: PaymentReadSerializer,
+            status.HTTP_201_CREATED: PaymentReadSerializer,
+        },
+        description=(
+            "A unique idempotency key is required for each intended payment. Repeating the "
+            "same key and payload returns the original payment without changing the balance."
+        ),
+    )
     def post(self, request, invoice_id):
         input_serializer = PaymentCreateSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
         try:
-            payment = record_payment(
+            payment, created = record_payment(
                 organization=request.organization,
                 invoice_id=invoice_id,
                 user=request.user,
@@ -82,4 +103,5 @@ class InvoicePaymentCreateView(APIView):
             raise serializers.ValidationError(detail) from exc
         except Invoice.DoesNotExist as exc:
             raise NotFound("Invoice not found.") from exc
-        return Response(PaymentReadSerializer(payment).data, status=status.HTTP_201_CREATED)
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(PaymentReadSerializer(payment).data, status=response_status)

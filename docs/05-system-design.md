@@ -76,30 +76,46 @@ flowchart LR
 
 كلها modules داخل مشروع Django واحد، مع فصل قواعد كل مجال عن غيره بقدر مناسب لحجم المنتج.
 
-## 5. تدفق طلب البيع
+## 5. تدفق البيع إلى التحصيل
 
 ```mermaid
 sequenceDiagram
     actor Sales as موظف المبيعات
+    actor Inventory as موظف المخزن
+    actor Finance as موظف المالية
     participant UI as React
     participant API as Django API
     participant S as Sales Service
     participant I as Inventory Service
+    participant B as Billing Service
     participant DB as PostgreSQL
 
-    Sales->>UI: اعتماد عرض السعر
-    UI->>API: POST /api/v1/quotations/{id}/accept
+    Sales->>UI: إنشاء العرض وإرساله
+    UI->>API: POST /api/v1/sales/quotations/{id}/send
+    Sales->>UI: تسجيل موافقة العميل
+    UI->>API: POST /api/v1/sales/quotations/{id}/accept
     API->>S: اعتماد العرض
-    S->>DB: BEGIN transaction
+    Sales->>UI: تحويل العرض المقبول لأمر بيع
+    UI->>API: POST /api/v1/sales/quotations/{id}/convert
+    API->>S: إنشاء أمر بيع draft بالأسعار المحفوظة
+    Sales->>UI: تأكيد أمر البيع
+    UI->>API: POST /api/v1/sales/orders/{id}/confirm
     S->>I: تحقق وحجز الكميات
     I->>DB: قفل أرصدة المنتجات وكتابة الحجز
-    S->>DB: إنشاء Sales Order ونسخ السعر
-    S->>DB: تسجيل Audit Event
-    S->>DB: COMMIT
-    API-->>UI: 201 Created + order summary
+    S->>DB: تسجيل حالة الطلب وAudit Event
+    API-->>UI: 200 OK + confirmed order summary
+    Inventory->>UI: تنفيذ التسليم
+    UI->>API: POST /api/v1/sales/orders/{id}/fulfill
+    API->>I: خصم المخزون وتسجيل حركة التسليم
+    Finance->>UI: إصدار الفاتورة من الطلب المنفذ
+    UI->>API: POST /api/v1/billing/orders/{id}/invoice
+    API->>B: إنشاء فاتورة واحدة من snapshots الطلب
+    Finance->>UI: تسجيل دفعة
+    UI->>API: POST /api/v1/billing/invoices/{id}/payments
+    API->>B: تحديث المدفوع والمتبقي وحالة الفاتورة
 ```
 
-إذا لم تتوفر كمية، ترجع العملية خطأ واضحًا ولا يبقى طلب أو حجز جزئي. إذا أعاد العميل إرسال الطلب بعد timeout، نضيف لاحقًا حماية idempotency للعمليات المناسبة.
+إذا لم تتوفر كمية، ترجع العملية خطأ واضحًا ولا يبقى طلب أو حجز جزئي. حماية idempotency مطبقة على تسجيل الدفعات؛ توسيعها لعمليات أخرى يعتمد على حاجة الواجهة وطريقة إعادة المحاولة.
 
 ## CRM Leads — قرارات التنفيذ الحالية
 
@@ -108,6 +124,10 @@ sequenceDiagram
 المراحل المتاحة هي `new` و`contacted` و`qualified` و`lost` و`converted`. لا نسمح بوضع `converted` من تحديث عادي؛ `POST /api/v1/leads/{id}/convert/` وحده يحول Lead مؤهلًا إلى Customer ويحفظ العلاقة والتوقيت داخل transaction واحدة. تكرار الطلب يرجع نفس العميل. التحويل يتطلب رقم هاتف لأن Customer يتطلبه. سجل المتابعة مستقل عن الملاحظات: كل مكالمة أو إيميل أو اجتماع أو ملاحظة تنشأ كـLeadActivity مرتبطة بالشركة والـLead والكاتب، ويمكن عرضها وإضافتها دون تعديل أو حذف.
 
 واجهات النسخة الحالية: `POST/GET /api/v1/leads/`، و`GET/PATCH/PUT /api/v1/leads/{id}/`، و`POST /api/v1/leads/{id}/convert/`، و`GET/POST /api/v1/leads/{id}/activities/`. تدعم القائمة البحث والتصفية حسب المرحلة أو المصدر، وكل الطلبات محكومة بدور المبيعات أو المدير وبنطاق الشركة الحالية.
+
+## Order-to-cash — تحقق التكامل
+
+مسار البيع والتحصيل يبدأ بعرض سعر من حالة draft إلى sent ثم accepted. التحويل ينشئ أمر بيع draft ويحافظ على الاسم وSKU والسعر الذي وافق عليه العميل. تأكيد أمر البيع يحجز الكمية ذريًا، والتنفيذ مسموح للمخزن ويخصم الكمية الفعلية ويسجل حركة delivery. إعادة تأكيد الطلب أو تنفيذ التسليم بعد نجاحه ترجع حالة الطلب دون تكرار الحجز أو حركة التسليم. بعد التنفيذ فقط يمكن إصدار فاتورة واحدة من سطور الطلب؛ تكرار طلب الإصدار يرجع الفاتورة الموجودة. المالية تسجل دفعات جزئية أو نهائية، وتنتقل حالة الفاتورة إلى partially_paid أو paid مع احتساب المتبقي. كل طلب دفع يحمل idempotency key فريدًا؛ إعادة المفتاح والبيانات نفسها ترجع سجل الدفعة الأصلي، أما استخدام المفتاح لبيانات مختلفة فيُرفض. ملف `api-requests/order-to-cash.http` يوضح تسلسل الطلبات وتبديل بيانات الدخول بين المبيعات والمخزن والمالية.
 
 ## 6. الحدود البيانية المبدئية
 

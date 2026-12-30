@@ -1,5 +1,6 @@
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 
 from sales.models import SalesOrder, SalesOrderItem
 from organizations.models import Organization
@@ -99,6 +100,7 @@ class Payment(models.Model):
         on_delete=models.PROTECT,
         related_name="payments",
     )
+    idempotency_key = models.UUIDField(null=True, blank=True)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     method = models.CharField(max_length=20, choices=Method.choices)
     reference = models.CharField(max_length=100, blank=True)
@@ -115,6 +117,11 @@ class Payment(models.Model):
             models.CheckConstraint(
                 condition=models.Q(amount__gt=0),
                 name="payment_amount_positive",
+            ),
+            models.UniqueConstraint(
+                fields=["invoice", "idempotency_key"],
+                condition=Q(idempotency_key__isnull=False),
+                name="unique_invoice_payment_idempotency_key",
             ),
         ]
 

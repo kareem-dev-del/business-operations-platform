@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from .models import Invoice, InvoiceItem, Payment, Refund
@@ -71,13 +72,16 @@ class InvoiceReadSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 
+    @extend_schema_field(serializers.DecimalField(max_digits=14, decimal_places=2))
     def get_paid_amount(self, invoice):
         paid = sum((payment.amount for payment in invoice.payments.all()), Decimal("0.00"))
         return paid - self.get_refunded_amount(invoice)
 
+    @extend_schema_field(serializers.DecimalField(max_digits=14, decimal_places=2))
     def get_refunded_amount(self, invoice):
         return sum((refund.amount for refund in invoice.refunds.all()), Decimal("0.00"))
 
+    @extend_schema_field(serializers.DecimalField(max_digits=14, decimal_places=2))
     def get_remaining_amount(self, invoice):
         return invoice.total_amount - self.get_paid_amount(invoice)
 

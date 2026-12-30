@@ -1,0 +1,13 @@
+@baseUrl = http://127.0.0.1:8000
+@salesUsername = replace-with-sales-username
+@salesPassword = replace-with-sales-password
+@startDate = 2026-12-01
+@endDate = 2026-12-31
+
+### Sales value, count, and average for all statuses in an inclusive date range
+GET {{baseUrl}}/api/v1/reports/sales/performance/?start_date={{startDate}}&end_date={{endDate}}
+Authorization: Basic {{salesUsername}} {{salesPassword}}
+
+### Filter the same date range to fulfilled orders
+GET {{baseUrl}}/api/v1/reports/sales/performance/?start_date={{startDate}}&end_date={{endDate}}&status=fulfilled
+Authorization: Basic {{salesUsername}} {{salesPassword}}

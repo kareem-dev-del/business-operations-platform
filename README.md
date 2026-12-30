@@ -45,3 +45,7 @@ The current API supports a complete operational path: sales creates, sends, and 
 ## Invoice voids and refunds
 
 Finance can void an unpaid issued invoice with a required reason. Invoices that have ever received a payment cannot be voided, even after a full refund; this preserves the accounting trail. Refunds are recorded against a specific payment, require a reason and idempotency key, and cannot exceed that payment's unrefunded amount. Invoice balances and finance overview reports show net payments after refunds. See `api-requests/invoice-void-refunds.http` and `billing.tests` for examples and rules.
+
+## Sales performance report
+
+Sales, finance, and managers can read `/api/v1/reports/sales/performance/` with required inclusive `start_date` and `end_date` query parameters and an optional order `status`. It returns order count, total order-item snapshot value, average order value, and a breakdown by order status, scoped to the active company. The amount is the value of sales orders; it does not mean invoices were paid. See `api-requests/sales-performance-report.http` for requests.

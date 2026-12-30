@@ -143,7 +143,10 @@ class OrganizationInvitationListCreateView(APIView):
 class OrganizationInvitationRevokeView(APIView):
     permission_classes = [IsOrganizationOwner]
 
-    @extend_schema(responses={status.HTTP_200_OK: OrganizationInvitationReadSerializer})
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: OrganizationInvitationReadSerializer},
+    )
     def post(self, request, pk):
         try:
             invitation = revoke_invitation(

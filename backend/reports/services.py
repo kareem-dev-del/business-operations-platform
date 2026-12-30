@@ -1,4 +1,9 @@
-from django.db.models import Count, F, Sum
+from datetime import datetime, time, timedelta
+from decimal import Decimal
+
+from django.db.models import Count, DecimalField, F, Sum, Value
+from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from billing.models import Invoice, Payment, Refund
 from crm.models import Customer, Product
@@ -62,3 +67,56 @@ def get_low_stock_report(*, organization, threshold):
         sku=F("product__sku"),
     )
     return list(rows)
+
+
+def get_sales_performance_report(*, organization, start_date, end_date, status=None):
+    """Summarize snapshot order value by status for an inclusive creation-date range."""
+    start_at = timezone.make_aware(datetime.combine(start_date, time.min))
+    end_at = timezone.make_aware(datetime.combine(end_date + timedelta(days=1), time.min))
+    orders = SalesOrder.objects.filter(
+        organization=organization,
+        created_at__gte=start_at,
+        created_at__lt=end_at,
+    )
+    if status:
+        orders = orders.filter(status=status)
+
+    money_field = DecimalField(max_digits=14, decimal_places=2)
+    order_values = (
+        orders.values("status")
+        .annotate(
+            order_count=Count("pk", distinct=True),
+            sales_value=Coalesce(
+                Sum(
+                    F("items__quantity") * F("items__unit_price"),
+                    output_field=money_field,
+                ),
+                Value(Decimal("0.00"), output_field=money_field),
+                output_field=money_field,
+            ),
+        )
+        .order_by()
+    )
+    by_status = {
+        order_status: {"order_count": 0, "sales_value": Decimal("0.00")}
+        for order_status, _label in SalesOrder.Status.choices
+    }
+    total_orders = 0
+    sales_value = Decimal("0.00")
+    for row in order_values:
+        by_status[row["status"]] = {
+            "order_count": row["order_count"],
+            "sales_value": row["sales_value"],
+        }
+        total_orders += row["order_count"]
+        sales_value += row["sales_value"]
+
+    average_order_value = sales_value / total_orders if total_orders else Decimal("0.00")
+    return {
+        "start_date": start_date,
+        "end_date": end_date,
+        "total_orders": total_orders,
+        "sales_value": sales_value,
+        "average_order_value": average_order_value,
+        "orders_by_status": by_status,
+    }

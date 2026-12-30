@@ -1,6 +1,7 @@
 from django.db import transaction
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import extend_schema
 from rest_framework import generics, permissions, serializers, status
 from rest_framework.exceptions import ValidationError
 from rest_framework.exceptions import NotFound
@@ -93,6 +94,11 @@ class LeadConvertView(APIView):
         "POST": {Role.SALES, Role.MANAGER},
     }
 
+    @extend_schema(
+        request=None,
+        responses={status.HTTP_200_OK: LeadSerializer, status.HTTP_201_CREATED: LeadSerializer},
+        description="Convert a qualified lead into a customer. Retrying returns the same linked customer.",
+    )
     def post(self, request, pk):
         try:
             lead, created = convert_lead_to_customer(

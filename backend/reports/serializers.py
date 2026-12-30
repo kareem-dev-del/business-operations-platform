@@ -1,4 +1,8 @@
+from decimal import Decimal
+
 from rest_framework import serializers
+
+from sales.models import SalesOrder
 
 
 class OverviewReportSerializer(serializers.Serializer):
@@ -33,3 +37,28 @@ class LowStockReportSerializer(serializers.Serializer):
     threshold = serializers.IntegerField()
     count = serializers.IntegerField()
     products = LowStockProductSerializer(many=True)
+
+
+class SalesPerformanceQuerySerializer(serializers.Serializer):
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    status = serializers.ChoiceField(choices=SalesOrder.Status.choices, required=False)
+
+    def validate(self, attrs):
+        if attrs["start_date"] > attrs["end_date"]:
+            raise serializers.ValidationError({"end_date": "End date must be on or after start date."})
+        return attrs
+
+
+class SalesPerformanceStatusSerializer(serializers.Serializer):
+    order_count = serializers.IntegerField()
+    sales_value = serializers.DecimalField(max_digits=14, decimal_places=2)
+
+
+class SalesPerformanceReportSerializer(serializers.Serializer):
+    start_date = serializers.DateField()
+    end_date = serializers.DateField()
+    total_orders = serializers.IntegerField()
+    sales_value = serializers.DecimalField(max_digits=14, decimal_places=2)
+    average_order_value = serializers.DecimalField(max_digits=14, decimal_places=2)
+    orders_by_status = serializers.DictField(child=SalesPerformanceStatusSerializer())

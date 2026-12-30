@@ -13,15 +13,16 @@ from .models import Invoice, InvoiceItem, Payment
 
 @transaction.atomic
 def issue_invoice(*, organization, order_id, user):
-    """Create one immutable invoice snapshot for a fulfilled sales order."""
+    """Issue one invoice; repeated requests return the existing invoice."""
     order = SalesOrder.objects.select_for_update().get(
         pk=order_id,
         organization=organization,
     )
     if order.status != SalesOrder.Status.FULFILLED:
         raise ValidationError({"order": "Only fulfilled orders can be invoiced."})
-    if Invoice.objects.filter(order=order).exists():
-        raise ValidationError({"order": "This sales order already has an invoice."})
+    existing_invoice = Invoice.objects.filter(order=order).first()
+    if existing_invoice:
+        return existing_invoice, False
 
     items = list(
         SalesOrderItem.objects.select_for_update()
@@ -65,16 +66,42 @@ def issue_invoice(*, organization, order_id, user):
         actor=user,
         metadata={"order_id": order.pk, "total_amount": str(total_amount)},
     )
-    return invoice
+    return invoice, True
 
 
 @transaction.atomic
-def record_payment(*, organization, invoice_id, amount, method, reference="", user):
-    """Record a payment while preventing concurrent overpayment."""
+def record_payment(
+    *,
+    organization,
+    invoice_id,
+    amount,
+    method,
+    reference="",
+    idempotency_key=None,
+    user,
+):
+    """Record one payment; replaying a key with the same payload is harmless."""
     invoice = Invoice.objects.select_for_update().get(
         pk=invoice_id,
         organization=organization,
     )
+    if idempotency_key is not None:
+        existing = Payment.objects.filter(
+            invoice=invoice,
+            idempotency_key=idempotency_key,
+        ).first()
+        if existing:
+            same_request = (
+                existing.amount == amount
+                and existing.method == method
+                and existing.reference == reference
+            )
+            if not same_request:
+                raise ValidationError(
+                    {"idempotency_key": "This key was already used for a different payment."}
+                )
+            return existing, False
+
     if invoice.status == Invoice.Status.VOID:
         raise ValidationError({"invoice": "A void invoice cannot receive payments."})
     if amount <= 0:
@@ -89,6 +116,7 @@ def record_payment(*, organization, invoice_id, amount, method, reference="", us
 
     payment = Payment.objects.create(
         invoice=invoice,
+        idempotency_key=idempotency_key,
         amount=amount,
         method=method,
         reference=reference,
@@ -115,4 +143,4 @@ def record_payment(*, organization, invoice_id, amount, method, reference="", us
             "invoice_status": invoice.status,
         },
     )
-    return payment
+    return payment, True

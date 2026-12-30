@@ -1,5 +1,6 @@
 from decimal import Decimal
 from datetime import timedelta
+from uuid import uuid4
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -7,7 +8,8 @@ from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from audit.models import AuditEvent
-from inventory.models import StockBalance, StockReservation
+from billing.models import Invoice, Payment
+from inventory.models import StockBalance, StockMovement, StockReservation
 from sales.models import Quotation, SalesOrder
 from sales.services import cancel_sales_order, confirm_sales_order, fulfill_sales_order
 from organizations.models import Organization
@@ -32,16 +34,33 @@ class SalesOrderWorkflowTests(TestCase):
     def test_confirm_reserves_stock_and_cancel_releases_it(self):
         order = make_order(customer=self.customer, product=self.product, quantity=3)
         confirm_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
+        retried_confirmation = confirm_sales_order(
+            organization=order.organization,
+            order_id=order.pk,
+            user=self.user,
+        )
         self.balance.refresh_from_db()
         order.refresh_from_db()
+        self.assertEqual(retried_confirmation.pk, order.pk)
         self.assertEqual(order.status, SalesOrder.Status.CONFIRMED)
         self.assertEqual(self.balance.quantity_reserved, 3)
         self.assertEqual(self.balance.quantity_available, 5)
+        self.assertEqual(StockReservation.objects.filter(order_item__order=order).count(), 1)
+        self.assertEqual(
+            AuditEvent.objects.filter(action="sales_order.confirmed", entity_id=str(order.pk)).count(),
+            1,
+        )
         self.assertTrue(StockReservation.objects.filter(order_item__order=order, status="active").exists())
 
         cancel_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
+        retried_cancellation = cancel_sales_order(
+            organization=order.organization,
+            order_id=order.pk,
+            user=self.user,
+        )
         self.balance.refresh_from_db()
         order.refresh_from_db()
+        self.assertEqual(retried_cancellation.pk, order.pk)
         self.assertEqual(order.status, SalesOrder.Status.CANCELLED)
         self.assertEqual(self.balance.quantity_reserved, 0)
         self.assertEqual(self.balance.quantity_available, 8)
@@ -51,11 +70,24 @@ class SalesOrderWorkflowTests(TestCase):
         order = make_order(customer=self.customer, product=self.product, quantity=2)
         confirm_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
         fulfill_sales_order(organization=order.organization, order_id=order.pk, user=self.user)
+        retried_fulfillment = fulfill_sales_order(
+            organization=order.organization,
+            order_id=order.pk,
+            user=self.user,
+        )
         self.balance.refresh_from_db()
         order.refresh_from_db()
+        self.assertEqual(retried_fulfillment.pk, order.pk)
         self.assertEqual(order.status, SalesOrder.Status.FULFILLED)
         self.assertEqual(self.balance.quantity_on_hand, 6)
         self.assertEqual(self.balance.quantity_reserved, 0)
+        self.assertEqual(
+            StockMovement.objects.filter(
+                reference=f"SO-{order.pk}",
+                movement_type=StockMovement.MovementType.DELIVERY,
+            ).count(),
+            1,
+        )
         self.assertTrue(AuditEvent.objects.filter(action="sales_order.fulfilled", entity_id=str(order.pk)).exists())
 
     def test_confirmation_rejects_insufficient_stock_without_partial_changes(self):
@@ -497,3 +529,140 @@ class QuotationApiTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         quotation = Quotation.objects.get(pk=created.data["id"])
         self.assertEqual(quotation.customer, self.customer)
+
+
+class OrderToCashApiWorkflowTests(APITestCase):
+    """Exercise the customer-to-cash path across CRM, sales, stock, and billing APIs."""
+
+    def setUp(self):
+        self.sales_user = make_user("otc_sales_user", "sales")
+        self.inventory_user = make_user("otc_inventory_user", "inventory")
+        self.finance_user = make_user("otc_finance_user", "finance")
+        self.customer = make_customer(
+            name="Order to Cash Customer",
+            phone="01077778888",
+            email="otc.customer@example.test",
+        )
+        self.product = make_product(
+            name="Order to Cash Product",
+            sku="OTC-001",
+            price="125.50",
+        )
+        self.balance = make_stock(self.product, on_hand=5)
+
+    def test_accepted_quotation_is_fulfilled_invoiced_and_paid(self):
+        self.client.force_authenticate(self.sales_user)
+        created_quote = self.client.post(
+            "/api/v1/sales/quotations/",
+            {
+                "customer_id": self.customer.pk,
+                "items": [{"product_id": self.product.pk, "quantity": 2}],
+            },
+            format="json",
+        )
+        self.assertEqual(created_quote.status_code, 201)
+        quote_id = created_quote.data["id"]
+
+        sent_quote = self.client.post(f"/api/v1/sales/quotations/{quote_id}/send/")
+        accepted_quote = self.client.post(f"/api/v1/sales/quotations/{quote_id}/accept/")
+        converted_order = self.client.post(f"/api/v1/sales/quotations/{quote_id}/convert/")
+        self.assertEqual(sent_quote.status_code, 200)
+        self.assertEqual(accepted_quote.status_code, 200)
+        self.assertEqual(converted_order.status_code, 201)
+        order_id = converted_order.data["id"]
+
+        confirmed_order = self.client.post(f"/api/v1/sales/orders/{order_id}/confirm/")
+        retried_confirmation = self.client.post(f"/api/v1/sales/orders/{order_id}/confirm/")
+        self.assertEqual(confirmed_order.status_code, 200)
+        self.assertEqual(retried_confirmation.status_code, 200)
+        self.assertEqual(confirmed_order.data["status"], SalesOrder.Status.CONFIRMED)
+        self.balance.refresh_from_db()
+        self.assertEqual(self.balance.quantity_reserved, 2)
+        self.assertEqual(self.balance.quantity_available, 3)
+
+        self.client.force_authenticate(self.inventory_user)
+        fulfilled_order = self.client.post(f"/api/v1/sales/orders/{order_id}/fulfill/")
+        retried_fulfillment = self.client.post(f"/api/v1/sales/orders/{order_id}/fulfill/")
+        self.assertEqual(fulfilled_order.status_code, 200)
+        self.assertEqual(retried_fulfillment.status_code, 200)
+        self.assertEqual(fulfilled_order.data["status"], SalesOrder.Status.FULFILLED)
+        self.balance.refresh_from_db()
+        self.assertEqual(self.balance.quantity_on_hand, 3)
+        self.assertEqual(self.balance.quantity_reserved, 0)
+        movement = StockMovement.objects.get(
+            organization=self.customer.organization,
+            product=self.product,
+            movement_type=StockMovement.MovementType.DELIVERY,
+            reference=f"SO-{order_id}",
+        )
+        self.assertEqual(movement.quantity_change, -2)
+
+        self.client.force_authenticate(self.finance_user)
+        issued_invoice = self.client.post(
+            f"/api/v1/billing/orders/{order_id}/invoice/"
+        )
+        retried_invoice = self.client.post(
+            f"/api/v1/billing/orders/{order_id}/invoice/"
+        )
+        self.assertEqual(issued_invoice.status_code, 201)
+        self.assertEqual(retried_invoice.status_code, 200)
+        self.assertEqual(retried_invoice.data["id"], issued_invoice.data["id"])
+        invoice_id = issued_invoice.data["id"]
+        self.assertEqual(issued_invoice.data["total_amount"], "251.00")
+
+        first_payment_payload = {
+            "idempotency_key": str(uuid4()),
+            "amount": "100.00",
+            "method": Payment.Method.CASH,
+        }
+        first_payment = self.client.post(
+            f"/api/v1/billing/invoices/{invoice_id}/payments/",
+            first_payment_payload,
+            format="json",
+        )
+        retried_payment = self.client.post(
+            f"/api/v1/billing/invoices/{invoice_id}/payments/",
+            first_payment_payload,
+            format="json",
+        )
+        partial_invoice = self.client.get(f"/api/v1/billing/invoices/{invoice_id}/")
+        final_payment = self.client.post(
+            f"/api/v1/billing/invoices/{invoice_id}/payments/",
+            {
+                "amount": "151.00",
+                "method": Payment.Method.BANK_TRANSFER,
+                "reference": "OTC-BANK-001",
+                "idempotency_key": str(uuid4()),
+            },
+            format="json",
+        )
+        paid_invoice = self.client.get(f"/api/v1/billing/invoices/{invoice_id}/")
+
+        self.assertEqual(first_payment.status_code, 201)
+        self.assertEqual(retried_payment.status_code, 200)
+        self.assertEqual(retried_payment.data["id"], first_payment.data["id"])
+        self.assertEqual(partial_invoice.data["status"], Invoice.Status.PARTIALLY_PAID)
+        self.assertEqual(partial_invoice.data["remaining_amount"], Decimal("151.00"))
+        self.assertEqual(final_payment.status_code, 201)
+        self.assertEqual(paid_invoice.data["status"], Invoice.Status.PAID)
+        self.assertEqual(paid_invoice.data["paid_amount"], Decimal("251.00"))
+        self.assertEqual(paid_invoice.data["remaining_amount"], Decimal("0.00"))
+        self.assertEqual(Payment.objects.filter(invoice_id=invoice_id).count(), 2)
+        self.assertEqual(Invoice.objects.filter(order_id=order_id).count(), 1)
+
+        expected_audit_actions = {
+            "quotation.sent",
+            "quotation.accepted",
+            "quotation.converted",
+            "sales_order.confirmed",
+            "sales_order.fulfilled",
+            "invoice.issued",
+            "payment.recorded",
+        }
+        actual_audit_actions = set(
+            AuditEvent.objects.filter(organization=self.customer.organization).values_list(
+                "action",
+                flat=True,
+            )
+        )
+        self.assertTrue(expected_audit_actions.issubset(actual_audit_actions))

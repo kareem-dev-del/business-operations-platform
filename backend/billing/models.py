@@ -38,6 +38,15 @@ class Invoice(models.Model):
         null=True,
         blank=True,
     )
+    void_reason = models.TextField(blank=True)
+    voided_at = models.DateTimeField(null=True, blank=True)
+    voided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="voided_invoices",
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ["-issued_at"]
@@ -127,3 +136,42 @@ class Payment(models.Model):
 
     def __str__(self):
         return f"Payment {self.pk} for {self.invoice.invoice_number}"
+
+
+class Refund(models.Model):
+    invoice = models.ForeignKey(
+        Invoice,
+        on_delete=models.PROTECT,
+        related_name="refunds",
+    )
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.PROTECT,
+        related_name="refunds",
+    )
+    idempotency_key = models.UUIDField()
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    reason = models.TextField()
+    reference = models.CharField(max_length=100, blank=True)
+    recorded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="recorded_refunds",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="refund_amount_positive",
+            ),
+            models.UniqueConstraint(
+                fields=["invoice", "idempotency_key"],
+                name="unique_invoice_refund_idempotency_key",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Refund {self.pk} for {self.invoice.invoice_number}"

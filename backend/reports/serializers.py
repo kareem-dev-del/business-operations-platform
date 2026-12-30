@@ -8,6 +8,7 @@ class OverviewReportSerializer(serializers.Serializer):
     invoices_count = serializers.IntegerField()
     invoiced_total = serializers.DecimalField(max_digits=14, decimal_places=2)
     payments_received = serializers.DecimalField(max_digits=14, decimal_places=2)
+    refunds_issued = serializers.DecimalField(max_digits=14, decimal_places=2)
     outstanding_balance = serializers.DecimalField(max_digits=14, decimal_places=2)
     inventory_quantity_on_hand = serializers.IntegerField()
     inventory_quantity_reserved = serializers.IntegerField()

@@ -1,8 +1,10 @@
 from decimal import Decimal
+from uuid import uuid4
 
 from rest_framework.test import APITestCase
 
 from billing.models import Invoice, Payment
+from billing.services import record_refund
 from crm.models import Product
 from helpdesk.models import Ticket
 from inventory.models import StockBalance
@@ -59,8 +61,28 @@ class ReportsApiTests(APITestCase):
         self.assertEqual(response.data["tickets_by_status"][Ticket.Status.OPEN], 1)
         self.assertEqual(Decimal(str(response.data["invoiced_total"])), Decimal("100.00"))
         self.assertEqual(Decimal(str(response.data["payments_received"])), Decimal("40.00"))
+        self.assertEqual(Decimal(str(response.data["refunds_issued"])), Decimal("0.00"))
         self.assertEqual(Decimal(str(response.data["outstanding_balance"])), Decimal("60.00"))
         self.assertEqual(response.data["inventory_quantity_available"], 19)
+
+    def test_overview_subtracts_refunds_from_received_payments(self):
+        invoice = Invoice.objects.get(invoice_number="INV-REPORT-1")
+        payment = invoice.payments.get()
+        record_refund(
+            organization=invoice.organization,
+            invoice_id=invoice.pk,
+            payment_id=payment.pk,
+            amount=Decimal("15.00"),
+            reason="Returned item",
+            idempotency_key=uuid4(),
+            user=self.manager,
+        )
+        self.client.force_authenticate(self.manager)
+        response = self.client.get("/api/v1/reports/overview/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(Decimal(str(response.data["payments_received"])), Decimal("25.00"))
+        self.assertEqual(Decimal(str(response.data["refunds_issued"])), Decimal("15.00"))
+        self.assertEqual(Decimal(str(response.data["outstanding_balance"])), Decimal("75.00"))
 
     def test_low_stock_threshold_is_applied_to_available_quantity(self):
         self.client.force_authenticate(self.inventory_user)

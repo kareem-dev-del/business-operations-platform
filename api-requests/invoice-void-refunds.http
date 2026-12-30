@@ -1,0 +1,49 @@
+@baseUrl = http://127.0.0.1:8000
+@financeUsername = replace-with-finance-username
+@financePassword = replace-with-finance-password
+@unpaidInvoiceId = replace-with-unpaid-invoice-id
+@paidInvoiceId = replace-with-paid-invoice-id
+@paymentId = replace-with-payment-id
+
+### Void an unpaid invoice; retrying leaves the original void record unchanged
+POST {{baseUrl}}/api/v1/billing/invoices/{{unpaidInvoiceId}}/void/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "reason": "Customer cancelled before payment"
+}
+
+### Read invoice status and void reason
+GET {{baseUrl}}/api/v1/billing/invoices/{{unpaidInvoiceId}}/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+
+### Record a partial refund against one original payment
+POST {{baseUrl}}/api/v1/billing/invoices/{{paidInvoiceId}}/refunds/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "d0f648be-8a89-4f8d-8d58-bd7c75da07d0",
+  "payment_id": {{paymentId}},
+  "amount": "25.00",
+  "reason": "One item was returned",
+  "reference": "RETURN-001"
+}
+
+### Retry the exact same refund after a timeout: re-use the same key and payload
+POST {{baseUrl}}/api/v1/billing/invoices/{{paidInvoiceId}}/refunds/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "d0f648be-8a89-4f8d-8d58-bd7c75da07d0",
+  "payment_id": {{paymentId}},
+  "amount": "25.00",
+  "reason": "One item was returned",
+  "reference": "RETURN-001"
+}
+
+### Review net paid amount, total refunded, and remaining amount
+GET {{baseUrl}}/api/v1/billing/invoices/{{paidInvoiceId}}/
+Authorization: Basic {{financeUsername}} {{financePassword}}

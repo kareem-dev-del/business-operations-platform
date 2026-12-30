@@ -11,12 +11,15 @@ from organizations.scoping import OrganizationQuerysetMixin
 from sales.models import SalesOrder
 
 from .models import Invoice
-from .serializers import InvoiceReadSerializer, PaymentCreateSerializer, PaymentReadSerializer
-from .services import issue_invoice, record_payment
+from .serializers import (
+    InvoiceReadSerializer, InvoiceVoidSerializer, PaymentCreateSerializer,
+    PaymentReadSerializer, RefundCreateSerializer, RefundReadSerializer,
+)
+from .services import issue_invoice, record_payment, record_refund, void_invoice
 
 
 class InvoiceListView(OrganizationQuerysetMixin, generics.ListAPIView):
-    queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments")
+    queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments", "refunds")
     serializer_class = InvoiceReadSerializer
     permission_classes = [HasRoleAccess]
     role_permissions = {
@@ -27,7 +30,7 @@ class InvoiceListView(OrganizationQuerysetMixin, generics.ListAPIView):
 
 
 class InvoiceDetailView(OrganizationQuerysetMixin, generics.RetrieveAPIView):
-    queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments")
+    queryset = Invoice.objects.select_related("order").prefetch_related("items", "payments", "refunds")
     serializer_class = InvoiceReadSerializer
     permission_classes = [HasRoleAccess]
     role_permissions = {
@@ -65,7 +68,7 @@ class InvoiceIssueView(APIView):
         except SalesOrder.DoesNotExist as exc:
             raise NotFound("Sales order not found.") from exc
         invoice = Invoice.objects.select_related("order").prefetch_related(
-            "items", "payments"
+            "items", "payments", "refunds"
         ).get(pk=invoice.pk, organization=request.organization)
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(InvoiceReadSerializer(invoice).data, status=response_status)
@@ -105,3 +108,57 @@ class InvoicePaymentCreateView(APIView):
             raise NotFound("Invoice not found.") from exc
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(PaymentReadSerializer(payment).data, status=response_status)
+
+
+class InvoiceVoidView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"POST": {Role.FINANCE, Role.MANAGER}}
+
+    @extend_schema(request=InvoiceVoidSerializer, responses={200: InvoiceReadSerializer})
+    def post(self, request, invoice_id):
+        serializer = InvoiceVoidSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            invoice, _created = void_invoice(
+                organization=request.organization,
+                invoice_id=invoice_id,
+                user=request.user,
+                **serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+        except Invoice.DoesNotExist as exc:
+            raise NotFound("Invoice not found.") from exc
+        invoice = Invoice.objects.select_related("order").prefetch_related(
+            "items", "payments", "refunds"
+        ).get(pk=invoice.pk, organization=request.organization)
+        return Response(InvoiceReadSerializer(invoice).data, status=status.HTTP_200_OK)
+
+
+class InvoiceRefundCreateView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"POST": {Role.FINANCE, Role.MANAGER}}
+
+    @extend_schema(
+        request=RefundCreateSerializer,
+        responses={200: RefundReadSerializer, 201: RefundReadSerializer},
+        description="Record a partial or full refund. Replaying an idempotency key with the same payload is safe.",
+    )
+    def post(self, request, invoice_id):
+        serializer = RefundCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            refund, created = record_refund(
+                organization=request.organization,
+                invoice_id=invoice_id,
+                user=request.user,
+                **serializer.validated_data,
+            )
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+        except Invoice.DoesNotExist as exc:
+            raise NotFound("Invoice not found.") from exc
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(RefundReadSerializer(refund).data, status=response_status)

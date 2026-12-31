@@ -53,3 +53,7 @@ Sales, finance, and managers can read `/api/v1/reports/sales/performance/` with 
 ## Procurement and purchase orders
 
 Inventory and managers can manage company suppliers, create draft purchase orders, submit them, and record partial or complete receipts through `/api/v1/procurement/`. Each received quantity creates a stock movement and updates the balance within the purchase-order transaction. Receipt requests are idempotent, reject quantities above the remaining ordered amount, and keep product name, SKU, and unit-cost snapshots. Finance can read suppliers and purchase orders. See `api-requests/procurement.http` for the workflow.
+
+## Accounts payable
+
+Finance can issue one supplier bill after a purchase order is fully received, or after a partially received order is cancelled. The bill snapshots only received quantities and their purchase-order costs. Partial payments update the bill's payable balance, each payment requires an idempotency key, and overpayment is rejected. The finance overview includes supplier bills, payments made, and accounts payable. See `api-requests/supplier-bills.http` for the workflow.

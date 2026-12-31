@@ -4,12 +4,13 @@ from uuid import uuid4
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
-from billing.models import Invoice, Payment
+from billing.models import Invoice, Payment, SupplierBill, SupplierPayment
 from billing.services import record_refund
 from crm.models import Product
 from helpdesk.models import Ticket
 from inventory.models import StockBalance
 from organizations.models import Organization
+from procurement.models import PurchaseOrder, Supplier
 from sales.models import SalesOrder
 
 from testing_helpers import (
@@ -84,6 +85,43 @@ class ReportsApiTests(APITestCase):
         self.assertEqual(Decimal(str(response.data["payments_received"])), Decimal("25.00"))
         self.assertEqual(Decimal(str(response.data["refunds_issued"])), Decimal("15.00"))
         self.assertEqual(Decimal(str(response.data["outstanding_balance"])), Decimal("75.00"))
+
+    def test_overview_reports_supplier_bills_payments_and_accounts_payable(self):
+        supplier = Supplier.objects.create(
+            organization=self.customer.organization,
+            name="Report Supplier",
+        )
+        order = PurchaseOrder.objects.create(
+            organization=self.customer.organization,
+            supplier=supplier,
+            order_number="PO-REPORT-001",
+            created_by=self.manager,
+        )
+        bill = SupplierBill.objects.create(
+            organization=self.customer.organization,
+            purchase_order=order,
+            supplier=supplier,
+            supplier_invoice_number="SUP-INV-001",
+            status=SupplierBill.Status.PARTIALLY_PAID,
+            total_amount=Decimal("80.00"),
+            created_by=self.manager,
+        )
+        SupplierPayment.objects.create(
+            bill=bill,
+            idempotency_key=uuid4(),
+            amount=Decimal("25.00"),
+            method=Payment.Method.BANK_TRANSFER,
+            recorded_by=self.manager,
+        )
+        self.client.force_authenticate(self.manager)
+
+        response = self.client.get("/api/v1/reports/overview/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["supplier_bills_count"], 1)
+        self.assertEqual(Decimal(str(response.data["supplier_bills_total"])), Decimal("80.00"))
+        self.assertEqual(Decimal(str(response.data["supplier_payments_made"])), Decimal("25.00"))
+        self.assertEqual(Decimal(str(response.data["accounts_payable"])), Decimal("55.00"))
 
     def test_low_stock_threshold_is_applied_to_available_quantity(self):
         self.client.force_authenticate(self.inventory_user)

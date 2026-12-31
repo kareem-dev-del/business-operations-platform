@@ -49,3 +49,7 @@ Finance can void an unpaid issued invoice with a required reason. Invoices that 
 ## Sales performance report
 
 Sales, finance, and managers can read `/api/v1/reports/sales/performance/` with required inclusive `start_date` and `end_date` query parameters and an optional order `status`. It returns order count, total order-item snapshot value, average order value, and a breakdown by order status, scoped to the active company. The amount is the value of sales orders; it does not mean invoices were paid. See `api-requests/sales-performance-report.http` for requests.
+
+## Procurement and purchase orders
+
+Inventory and managers can manage company suppliers, create draft purchase orders, submit them, and record partial or complete receipts through `/api/v1/procurement/`. Each received quantity creates a stock movement and updates the balance within the purchase-order transaction. Receipt requests are idempotent, reject quantities above the remaining ordered amount, and keep product name, SKU, and unit-cost snapshots. Finance can read suppliers and purchase orders. See `api-requests/procurement.http` for the workflow.

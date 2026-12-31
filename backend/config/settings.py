@@ -46,6 +46,7 @@ INSTALLED_APPS = [
      "billing",
      "helpdesk",
      "reports",
+     "procurement",
      "access_control",
      "audit",
      "organizations",

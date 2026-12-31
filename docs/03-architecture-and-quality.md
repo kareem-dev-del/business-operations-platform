@@ -23,6 +23,7 @@
 - `inventory`: المخازن والحركات والحجوزات.
 - `sales`: عروض الأسعار وطلبات البيع.
 - `billing`: الفواتير والدفعات.
+- `procurement`: الموردون وأوامر الشراء واستلام البضاعة وربطها بحركات المخزون.
 - `audit`: أحداث التغيير المهمة.
 
 نُنشئ التطبيقات تدريجيًا عندما تبدأ مرحلتها، وليس كلها فارغة من أول يوم.
@@ -36,6 +37,8 @@ Lead ── converts to ── Customer
 Customer ──< Quotation ──< QuotationItem >── Product
 Quotation ── converts to ── SalesOrder ──< SalesOrderItem
 Product ──< StockMovement
+Supplier ──< PurchaseOrder ──< PurchaseOrderItem >── Product
+PurchaseOrder ──< PurchaseReceipt ──< PurchaseReceiptItem
 SalesOrder ──< StockReservation
 SalesOrder ── 1 Invoice ──< Payment
 User ──< AuditEvent

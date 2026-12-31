@@ -1,0 +1,63 @@
+@baseUrl = http://127.0.0.1:8000
+@inventoryUsername = replace-with-inventory-username
+@inventoryPassword = replace-with-inventory-password
+@supplierId = replace-after-creating-supplier
+@purchaseOrderId = replace-after-creating-order
+@purchaseOrderItemId = replace-after-creating-order
+
+### 1. Add a supplier to the active company
+POST {{baseUrl}}/api/v1/procurement/suppliers/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+Content-Type: application/json
+
+{
+  "name": "North Star Supplies",
+  "contact_name": "Mona Hassan",
+  "email": "orders@example.test",
+  "phone": "+20100000000",
+  "address": "Alexandria, Egypt"
+}
+
+### 2. Create a draft purchase order with cost and quantity snapshots
+POST {{baseUrl}}/api/v1/procurement/purchase-orders/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+Content-Type: application/json
+
+{
+  "supplier_id": {{supplierId}},
+  "expected_delivery_date": "2027-01-15",
+  "notes": "Restock fast-moving items",
+  "items": [
+    { "product_id": 1, "quantity": 10, "unit_cost": "180.00" }
+  ]
+}
+
+### 3. Submit the draft purchase order to the supplier
+POST {{baseUrl}}/api/v1/procurement/purchase-orders/{{purchaseOrderId}}/submit/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+
+### 4. Receive part of the order; reuse this exact key only to retry this request
+POST {{baseUrl}}/api/v1/procurement/purchase-orders/{{purchaseOrderId}}/receipts/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "29e7d09a-834a-48c1-a496-b8d780cd9c75",
+  "reference": "SUPPLIER-DELIVERY-001",
+  "items": [
+    { "purchase_order_item_id": {{purchaseOrderItemId}}, "quantity": 4 }
+  ]
+}
+
+### 5. Read received and remaining quantities, plus the stock receipt history
+GET {{baseUrl}}/api/v1/procurement/purchase-orders/{{purchaseOrderId}}/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+
+### 6. Cancel a draft, ordered, or partially received order with a reason
+POST {{baseUrl}}/api/v1/procurement/purchase-orders/{{purchaseOrderId}}/cancel/
+Authorization: Basic {{inventoryUsername}} {{inventoryPassword}}
+Content-Type: application/json
+
+{
+  "reason": "Supplier confirmed they cannot deliver the remaining units"
+}

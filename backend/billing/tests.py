@@ -5,9 +5,17 @@ from django.core.exceptions import ValidationError
 from django.test import TestCase
 
 from audit.models import AuditEvent
-from billing.models import Invoice, Payment, Refund
-from billing.services import issue_invoice, record_payment, record_refund, void_invoice
+from billing.models import Invoice, Payment, Refund, SupplierBill
+from billing.services import (
+    issue_invoice,
+    issue_supplier_bill,
+    record_payment,
+    record_refund,
+    record_supplier_payment,
+    void_invoice,
+)
 from organizations.models import Organization
+from procurement.models import PurchaseOrder, PurchaseOrderItem, Supplier
 from sales.models import SalesOrder
 
 from testing_helpers import (
@@ -434,3 +442,273 @@ class BillingApiRoleTests(APITestCase):
             format="json",
         )
         self.assertEqual(denied.status_code, 403)
+
+
+class SupplierBillAndPaymentTests(TestCase):
+    def setUp(self):
+        self.finance_user = make_user("supplier_bill_finance", "finance")
+        self.product = make_product(sku="SUP-BILL-001", price="25.00")
+        self.supplier = Supplier.objects.create(
+            organization=self.product.organization,
+            name="Supplier Bill Source",
+        )
+        self.order = PurchaseOrder.objects.create(
+            organization=self.product.organization,
+            supplier=self.supplier,
+            order_number="PO-SUP-BILL-001",
+            status=PurchaseOrder.Status.RECEIVED,
+            created_by=self.finance_user,
+        )
+        self.order_item = PurchaseOrderItem.objects.create(
+            purchase_order=self.order,
+            product=self.product,
+            product_name=self.product.name,
+            product_sku=self.product.sku,
+            quantity_ordered=4,
+            quantity_received=4,
+            unit_cost=Decimal("18.50"),
+        )
+
+    def test_issue_supplier_bill_uses_received_quantity_and_is_idempotent(self):
+        bill, created = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-100",
+            user=self.finance_user,
+        )
+        replay, replay_created = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-100",
+            user=self.finance_user,
+        )
+        self.assertTrue(created)
+        self.assertFalse(replay_created)
+        self.assertEqual(replay.pk, bill.pk)
+        self.assertEqual(bill.total_amount, Decimal("74.00"))
+        self.assertEqual(bill.items.get().quantity, 4)
+        self.assertEqual(AuditEvent.objects.filter(action="supplier_bill.issued").count(), 1)
+        with self.assertRaises(ValidationError):
+            issue_supplier_bill(
+                organization=self.order.organization,
+                purchase_order_id=self.order.pk,
+                supplier_invoice_number="SUP-INV-OTHER",
+                user=self.finance_user,
+            )
+
+    def test_partial_order_must_be_cancelled_before_issuing_its_bill(self):
+        self.order.status = PurchaseOrder.Status.PARTIALLY_RECEIVED
+        self.order.save(update_fields=["status"])
+        self.order_item.quantity_ordered = 6
+        self.order_item.quantity_received = 4
+        self.order_item.save(update_fields=["quantity_ordered", "quantity_received"])
+        with self.assertRaises(ValidationError):
+            issue_supplier_bill(
+                organization=self.order.organization,
+                purchase_order_id=self.order.pk,
+                supplier_invoice_number="SUP-INV-PARTIAL",
+                user=self.finance_user,
+            )
+
+        self.order.status = PurchaseOrder.Status.CANCELLED
+        self.order.save(update_fields=["status"])
+        bill, created = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-PARTIAL",
+            user=self.finance_user,
+        )
+        self.assertTrue(created)
+        self.assertEqual(bill.total_amount, Decimal("74.00"))
+
+    def test_supplier_invoice_number_cannot_be_reused_for_same_supplier(self):
+        issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-DUPLICATE",
+            user=self.finance_user,
+        )
+        second_order = PurchaseOrder.objects.create(
+            organization=self.order.organization,
+            supplier=self.supplier,
+            order_number="PO-SUP-BILL-002",
+            status=PurchaseOrder.Status.RECEIVED,
+            created_by=self.finance_user,
+        )
+        PurchaseOrderItem.objects.create(
+            purchase_order=second_order,
+            product=self.product,
+            product_name=self.product.name,
+            product_sku=self.product.sku,
+            quantity_ordered=1,
+            quantity_received=1,
+            unit_cost=Decimal("18.50"),
+        )
+        with self.assertRaises(ValidationError):
+            issue_supplier_bill(
+                organization=self.order.organization,
+                purchase_order_id=second_order.pk,
+                supplier_invoice_number="SUP-INV-DUPLICATE",
+                user=self.finance_user,
+            )
+
+    def test_partial_and_final_supplier_payments_update_bill_status(self):
+        bill, _ = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-101",
+            user=self.finance_user,
+        )
+        first, created = record_supplier_payment(
+            organization=self.order.organization,
+            bill_id=bill.pk,
+            amount=Decimal("20.00"),
+            method=Payment.Method.BANK_TRANSFER,
+            reference="TRANSFER-1",
+            idempotency_key=uuid4(),
+            user=self.finance_user,
+        )
+        self.assertTrue(created)
+        self.assertEqual(first.amount, Decimal("20.00"))
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, SupplierBill.Status.PARTIALLY_PAID)
+
+        record_supplier_payment(
+            organization=self.order.organization,
+            bill_id=bill.pk,
+            amount=Decimal("54.00"),
+            method=Payment.Method.BANK_TRANSFER,
+            idempotency_key=uuid4(),
+            user=self.finance_user,
+        )
+        bill.refresh_from_db()
+        self.assertEqual(bill.status, SupplierBill.Status.PAID)
+        self.assertEqual(AuditEvent.objects.filter(action="supplier_payment.recorded").count(), 2)
+
+    def test_supplier_payment_rejects_overpayment_and_replays_idempotently(self):
+        bill, _ = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="SUP-INV-102",
+            user=self.finance_user,
+        )
+        key = uuid4()
+        payload = {
+            "organization": self.order.organization,
+            "bill_id": bill.pk,
+            "amount": Decimal("20.00"),
+            "method": Payment.Method.CASH,
+            "reference": "CASH-1",
+            "idempotency_key": key,
+            "user": self.finance_user,
+        }
+        first, created = record_supplier_payment(**payload)
+        replay, replay_created = record_supplier_payment(**payload)
+        self.assertTrue(created)
+        self.assertFalse(replay_created)
+        self.assertEqual(first.pk, replay.pk)
+        with self.assertRaises(ValidationError):
+            record_supplier_payment(**{**payload, "amount": Decimal("20.01")})
+        with self.assertRaises(ValidationError):
+            record_supplier_payment(
+                **{**payload, "idempotency_key": uuid4(), "amount": Decimal("54.01")}
+            )
+        self.assertEqual(bill.payments.count(), 1)
+
+
+class SupplierBillApiTests(APITestCase):
+    def setUp(self):
+        self.finance_user = make_user("supplier_bill_api_finance", "finance")
+        self.inventory_user = make_user("supplier_bill_api_inventory", "inventory")
+        self.product = make_product(sku="SUP-BILL-API-001")
+        self.supplier = Supplier.objects.create(
+            organization=self.product.organization,
+            name="Supplier Bill API Source",
+        )
+        self.order = PurchaseOrder.objects.create(
+            organization=self.product.organization,
+            supplier=self.supplier,
+            order_number="PO-SUP-BILL-API-001",
+            status=PurchaseOrder.Status.RECEIVED,
+            created_by=self.finance_user,
+        )
+        PurchaseOrderItem.objects.create(
+            purchase_order=self.order,
+            product=self.product,
+            product_name=self.product.name,
+            product_sku=self.product.sku,
+            quantity_ordered=2,
+            quantity_received=2,
+            unit_cost=Decimal("30.00"),
+        )
+
+    def test_finance_can_issue_and_pay_supplier_bill(self):
+        self.client.force_authenticate(self.finance_user)
+        issued = self.client.post(
+            f"/api/v1/billing/purchase-orders/{self.order.pk}/supplier-bill/",
+            {"supplier_invoice_number": "VENDOR-API-001"},
+            format="json",
+        )
+        self.assertEqual(issued.status_code, 201, issued.data)
+        bill_id = issued.data["id"]
+        self.assertEqual(Decimal(str(issued.data["total_amount"])), Decimal("60.00"))
+        payment = self.client.post(
+            f"/api/v1/billing/supplier-bills/{bill_id}/payments/",
+            {"idempotency_key": str(uuid4()), "amount": "60.00", "method": "bank_transfer"},
+            format="json",
+        )
+        self.assertEqual(payment.status_code, 201)
+        detail = self.client.get(f"/api/v1/billing/supplier-bills/{bill_id}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["status"], SupplierBill.Status.PAID)
+        self.assertEqual(Decimal(str(detail.data["remaining_amount"])), Decimal("0.00"))
+
+    def test_inventory_cannot_issue_supplier_bill(self):
+        self.client.force_authenticate(self.inventory_user)
+        response = self.client.post(
+            f"/api/v1/billing/purchase-orders/{self.order.pk}/supplier-bill/",
+            {"supplier_invoice_number": "VENDOR-DENIED"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(SupplierBill.objects.exists())
+
+    def test_company_cannot_issue_supplier_bill_for_another_company_order(self):
+        other_organization = Organization.objects.create(
+            name="Other Accounts Payable Company",
+            slug="other-accounts-payable-company",
+        )
+        other_user = make_user_in_organization(
+            "other_accounts_payable_finance", "finance", other_organization
+        )
+        self.client.force_authenticate(other_user)
+        response = self.client.post(
+            f"/api/v1/billing/purchase-orders/{self.order.pk}/supplier-bill/",
+            {"supplier_invoice_number": "VENDOR-FOREIGN"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(SupplierBill.objects.exists())
+
+    def test_company_cannot_record_payment_on_another_company_bill(self):
+        bill, _ = issue_supplier_bill(
+            organization=self.order.organization,
+            purchase_order_id=self.order.pk,
+            supplier_invoice_number="VENDOR-FOREIGN-PAYMENT",
+            user=self.finance_user,
+        )
+        other_organization = Organization.objects.create(
+            name="Foreign Payment Company",
+            slug="foreign-payment-company",
+        )
+        other_user = make_user_in_organization(
+            "foreign_payment_finance", "finance", other_organization
+        )
+        self.client.force_authenticate(other_user)
+        response = self.client.post(
+            f"/api/v1/billing/supplier-bills/{bill.pk}/payments/",
+            {"idempotency_key": str(uuid4()), "amount": "1.00", "method": "cash"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(bill.payments.count(), 0)

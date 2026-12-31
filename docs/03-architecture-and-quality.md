@@ -41,6 +41,7 @@ Supplier ──< PurchaseOrder ──< PurchaseOrderItem >── Product
 PurchaseOrder ──< PurchaseReceipt ──< PurchaseReceiptItem
 SalesOrder ──< StockReservation
 SalesOrder ── 1 Invoice ──< Payment
+PurchaseOrder ── 1 SupplierBill ──< SupplierPayment
 User ──< AuditEvent
 ```
 

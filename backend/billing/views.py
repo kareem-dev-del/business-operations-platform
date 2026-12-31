@@ -7,15 +7,25 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from organizations.scoping import OrganizationQuerysetMixin
+from procurement.models import PurchaseOrder
 
 from sales.models import SalesOrder
 
-from .models import Invoice
+from .models import Invoice, SupplierBill
 from .serializers import (
     InvoiceReadSerializer, InvoiceVoidSerializer, PaymentCreateSerializer,
     PaymentReadSerializer, RefundCreateSerializer, RefundReadSerializer,
+    SupplierBillCreateSerializer, SupplierBillReadSerializer,
+    SupplierPaymentCreateSerializer, SupplierPaymentReadSerializer,
 )
-from .services import issue_invoice, record_payment, record_refund, void_invoice
+from .services import (
+    issue_invoice,
+    issue_supplier_bill,
+    record_payment,
+    record_refund,
+    record_supplier_payment,
+    void_invoice,
+)
 
 
 class InvoiceListView(OrganizationQuerysetMixin, generics.ListAPIView):
@@ -162,3 +172,81 @@ class InvoiceRefundCreateView(APIView):
             raise NotFound("Invoice not found.") from exc
         response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(RefundReadSerializer(refund).data, status=response_status)
+
+
+class SupplierBillListView(OrganizationQuerysetMixin, generics.ListAPIView):
+    queryset = SupplierBill.objects.select_related("supplier", "purchase_order", "created_by").prefetch_related(
+        "items", "payments"
+    )
+    serializer_class = SupplierBillReadSerializer
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"GET": {Role.FINANCE, Role.MANAGER}}
+    filterset_fields = ["status", "supplier_id", "purchase_order_id"]
+    ordering_fields = ["issued_at", "due_date", "total_amount"]
+
+
+class SupplierBillDetailView(OrganizationQuerysetMixin, generics.RetrieveAPIView):
+    queryset = SupplierBill.objects.select_related("supplier", "purchase_order", "created_by").prefetch_related(
+        "items", "payments"
+    )
+    serializer_class = SupplierBillReadSerializer
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"GET": {Role.FINANCE, Role.MANAGER}}
+
+
+class SupplierBillIssueView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"POST": {Role.FINANCE, Role.MANAGER}}
+
+    @extend_schema(
+        request=SupplierBillCreateSerializer,
+        responses={200: SupplierBillReadSerializer, 201: SupplierBillReadSerializer},
+    )
+    def post(self, request, purchase_order_id):
+        serializer = SupplierBillCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            bill, created = issue_supplier_bill(
+                organization=request.organization,
+                purchase_order_id=purchase_order_id,
+                user=request.user,
+                **serializer.validated_data,
+            )
+        except PurchaseOrder.DoesNotExist as exc:
+            raise NotFound("Purchase order not found.") from exc
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+        bill = SupplierBill.objects.select_related(
+            "supplier", "purchase_order", "created_by"
+        ).prefetch_related("items", "payments").get(pk=bill.pk, organization=request.organization)
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(SupplierBillReadSerializer(bill).data, status=response_status)
+
+
+class SupplierPaymentCreateView(APIView):
+    permission_classes = [HasRoleAccess]
+    role_permissions = {"POST": {Role.FINANCE, Role.MANAGER}}
+
+    @extend_schema(
+        request=SupplierPaymentCreateSerializer,
+        responses={200: SupplierPaymentReadSerializer, 201: SupplierPaymentReadSerializer},
+        description="Record a partial or final supplier payment; retries with the same key are safe.",
+    )
+    def post(self, request, bill_id):
+        serializer = SupplierPaymentCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            payment, created = record_supplier_payment(
+                organization=request.organization,
+                bill_id=bill_id,
+                user=request.user,
+                **serializer.validated_data,
+            )
+        except SupplierBill.DoesNotExist as exc:
+            raise NotFound("Supplier bill not found.") from exc
+        except DjangoValidationError as exc:
+            detail = getattr(exc, "message_dict", {"detail": exc.messages})
+            raise serializers.ValidationError(detail) from exc
+        response_status = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(SupplierPaymentReadSerializer(payment).data, status=response_status)

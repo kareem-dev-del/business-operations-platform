@@ -5,7 +5,7 @@ from django.db.models import Count, DecimalField, F, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from billing.models import Invoice, Payment, Refund
+from billing.models import Invoice, Payment, Refund, SupplierBill, SupplierPayment
 from crm.models import Customer, Product
 from helpdesk.models import Ticket
 from inventory.models import StockBalance
@@ -30,6 +30,11 @@ def get_overview_report(*, organization):
         total=Sum("amount")
     )["total"] or 0
     payments_received -= refunds_issued
+    supplier_bills = SupplierBill.objects.filter(organization=organization)
+    supplier_bills_total = supplier_bills.aggregate(total=Sum("total_amount"))["total"] or 0
+    supplier_payments_made = SupplierPayment.objects.filter(bill__in=supplier_bills).aggregate(
+        total=Sum("amount")
+    )["total"] or 0
 
     stock = StockBalance.objects.filter(organization=organization).aggregate(
         on_hand=Sum("quantity_on_hand"),
@@ -47,6 +52,10 @@ def get_overview_report(*, organization):
         "payments_received": payments_received,
         "refunds_issued": refunds_issued,
         "outstanding_balance": invoiced_total - payments_received,
+        "supplier_bills_count": supplier_bills.count(),
+        "supplier_bills_total": supplier_bills_total,
+        "supplier_payments_made": supplier_payments_made,
+        "accounts_payable": supplier_bills_total - supplier_payments_made,
         "inventory_quantity_on_hand": on_hand,
         "inventory_quantity_reserved": reserved,
         "inventory_quantity_available": on_hand - reserved,

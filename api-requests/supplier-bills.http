@@ -1,0 +1,43 @@
+@baseUrl = http://127.0.0.1:8000
+@financeUsername = replace-with-finance-username
+@financePassword = replace-with-finance-password
+@purchaseOrderId = replace-with-fully-received-or-cancelled-order-id
+@billId = replace-after-issuing-supplier-bill
+
+### 1. Record the supplier invoice against received goods
+POST {{baseUrl}}/api/v1/billing/purchase-orders/{{purchaseOrderId}}/supplier-bill/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "supplier_invoice_number": "SUPPLIER-INV-2027-001",
+  "due_date": "2027-02-15"
+}
+
+### 2. Finance records a partial payment; retain this key to retry this same request
+POST {{baseUrl}}/api/v1/billing/supplier-bills/{{billId}}/payments/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "69915d3a-1d3a-473c-97ce-d4a8057f3fb4",
+  "amount": "100.00",
+  "method": "bank_transfer",
+  "reference": "BANK-TRANSFER-AP-001"
+}
+
+### 3. Read bill status and remaining payable balance
+GET {{baseUrl}}/api/v1/billing/supplier-bills/{{billId}}/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+
+### 4. Record the remaining balance as a new payment with a new idempotency key
+POST {{baseUrl}}/api/v1/billing/supplier-bills/{{billId}}/payments/
+Authorization: Basic {{financeUsername}} {{financePassword}}
+Content-Type: application/json
+
+{
+  "idempotency_key": "b35f54ea-5965-4d11-af7f-0a6422a9b3c3",
+  "amount": "50.00",
+  "method": "bank_transfer",
+  "reference": "BANK-TRANSFER-AP-002"
+}

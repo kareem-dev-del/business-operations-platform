@@ -9,7 +9,17 @@ from audit.services import record_event
 
 from sales.models import SalesOrder, SalesOrderItem
 
-from .models import Invoice, InvoiceItem, Payment, Refund
+from procurement.models import PurchaseOrder, PurchaseOrderItem, Supplier
+
+from .models import (
+    Invoice,
+    InvoiceItem,
+    Payment,
+    Refund,
+    SupplierBill,
+    SupplierBillItem,
+    SupplierPayment,
+)
 
 
 def _invoice_net_paid(invoice):
@@ -243,3 +253,160 @@ def record_refund(*, organization, invoice_id, payment_id, amount, reason,
                   "amount": str(amount), "invoice_status": invoice.status},
     )
     return refund, True
+
+
+@transaction.atomic
+def issue_supplier_bill(*, organization, purchase_order_id, supplier_invoice_number,
+                        due_date=None, user):
+    purchase_order = PurchaseOrder.objects.select_for_update().filter(
+        pk=purchase_order_id,
+        organization=organization,
+    ).first()
+    if purchase_order is None:
+        raise PurchaseOrder.DoesNotExist
+    supplier_invoice_number = supplier_invoice_number.strip()
+    if not supplier_invoice_number:
+        raise ValidationError({"supplier_invoice_number": "Supplier invoice number is required."})
+    existing = SupplierBill.objects.filter(purchase_order=purchase_order).first()
+    if existing:
+        if existing.supplier_invoice_number != supplier_invoice_number or existing.due_date != due_date:
+            raise ValidationError(
+                {"purchase_order": "This purchase order already has a different supplier bill."}
+            )
+        return existing, False
+    if purchase_order.status not in {
+        PurchaseOrder.Status.RECEIVED,
+        PurchaseOrder.Status.CANCELLED,
+    }:
+        raise ValidationError(
+            {"purchase_order": "A supplier bill requires a fully received or cancelled purchase order."}
+        )
+
+    supplier = Supplier.objects.select_for_update().get(
+        pk=purchase_order.supplier_id,
+        organization=organization,
+    )
+    if SupplierBill.objects.filter(
+        organization=organization,
+        supplier=supplier,
+        supplier_invoice_number=supplier_invoice_number,
+    ).exists():
+        raise ValidationError(
+            {"supplier_invoice_number": "This supplier invoice number is already recorded."}
+        )
+
+    order_items = list(
+        PurchaseOrderItem.objects.select_for_update()
+        .filter(purchase_order=purchase_order, quantity_received__gt=0)
+        .order_by("pk")
+    )
+    if not order_items:
+        raise ValidationError({"items": "A supplier bill needs at least one received item."})
+    total_amount = sum(
+        (item.quantity_received * item.unit_cost for item in order_items),
+        start=Decimal("0.00"),
+    )
+    if total_amount <= 0:
+        raise ValidationError({"total_amount": "Supplier bill total must be greater than zero."})
+
+    bill = SupplierBill.objects.create(
+        organization=organization,
+        purchase_order=purchase_order,
+        supplier=supplier,
+        supplier_invoice_number=supplier_invoice_number,
+        total_amount=total_amount,
+        due_date=due_date,
+        created_by=user,
+    )
+    SupplierBillItem.objects.bulk_create(
+        [
+            SupplierBillItem(
+                supplier_bill=bill,
+                purchase_order_item=item,
+                product_name=item.product_name,
+                product_sku=item.product_sku,
+                quantity=item.quantity_received,
+                unit_cost=item.unit_cost,
+            )
+            for item in order_items
+        ]
+    )
+    record_event(
+        organization=organization,
+        action="supplier_bill.issued",
+        entity_type="supplier_bill",
+        entity_id=bill.pk,
+        summary=f"Supplier bill {bill.supplier_invoice_number} was recorded.",
+        actor=user,
+        metadata={
+            "purchase_order_id": purchase_order.pk,
+            "supplier_id": supplier.pk,
+            "total_amount": str(total_amount),
+        },
+    )
+    return bill, True
+
+
+@transaction.atomic
+def record_supplier_payment(*, organization, bill_id, amount, method,
+                            reference="", idempotency_key, user):
+    bill = SupplierBill.objects.select_for_update().filter(
+        pk=bill_id,
+        organization=organization,
+    ).first()
+    if bill is None:
+        raise SupplierBill.DoesNotExist
+    existing = SupplierPayment.objects.filter(
+        bill=bill,
+        idempotency_key=idempotency_key,
+    ).first()
+    if existing:
+        same_request = (
+            existing.amount == amount
+            and existing.method == method
+            and existing.reference == reference
+        )
+        if not same_request:
+            raise ValidationError(
+                {"idempotency_key": "This key was already used for a different supplier payment."}
+            )
+        return existing, False
+    if amount <= 0:
+        raise ValidationError({"amount": "Payment amount must be greater than zero."})
+
+    paid_amount = bill.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    remaining = bill.total_amount - paid_amount
+    if amount > remaining:
+        raise ValidationError(
+            {"amount": f"Payment exceeds the remaining payable balance of {remaining:.2f}."}
+        )
+    payment = SupplierPayment.objects.create(
+        bill=bill,
+        idempotency_key=idempotency_key,
+        amount=amount,
+        method=method,
+        reference=reference,
+        recorded_by=user,
+    )
+    paid_amount += amount
+    bill.status = (
+        SupplierBill.Status.PAID
+        if paid_amount == bill.total_amount
+        else SupplierBill.Status.PARTIALLY_PAID
+    )
+    bill.save(update_fields=["status"])
+    record_event(
+        organization=organization,
+        action="supplier_payment.recorded",
+        entity_type="supplier_bill",
+        entity_id=bill.pk,
+        summary=f"Payment recorded for supplier bill {bill.supplier_invoice_number}.",
+        actor=user,
+        metadata={
+            "supplier_payment_id": payment.pk,
+            "amount": str(amount),
+            "method": method,
+            "bill_status": bill.status,
+        },
+    )
+    return payment, True
